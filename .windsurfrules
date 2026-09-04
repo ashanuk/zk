@@ -1,0 +1,61 @@
+<project>
+Zero-Knowledge Identity Verification Engine — a cryptographic system where a Prover can prove predicates about their identity attributes (e.g. "age ≥ 18") to a Verifier, without revealing the underlying values.
+</project>
+
+<required_reading>
+Before implementing features or making architectural decisions, you MUST read:
+- docs/srs.md — Full Software Requirements Specification (FR-1 through FR-9, NFR-1 through NFR-4, design rationale, cryptographic scheme decisions)
+- docs/requirements.md — Requirements analysis, security objectives, threat model, and real-world use cases (Bank KYC example)
+</required_reading>
+
+<architecture>
+Three-party model:
+- Prover: Holds authority-signed credentials on-device; generates ZK proofs
+- Verifier: Requests and verifies proofs; receives only yes/no predicate results
+- Authority: Issues signed credentials; not involved during verification
+</architecture>
+
+<crypto_stack>
+- BBS+ Signatures (BLS12-381) for selective disclosure of attributes
+- Bulletproofs for range proofs (e.g. "age ≥ 18") without revealing actual values
+- Schnorr-style proof-of-knowledge for nonce binding
+- Libraries to evaluate: pairing_crypto (MATTR), Hyperledger AnonCreds/Aries, arkworks-rs, dalek-cryptography/bulletproofs
+</crypto_stack>
+
+<critical_constraints>
+- Verifier MUST NEVER receive raw attribute values — only predicate results (true/false)
+- No trusted setup ceremonies (ruled out zk-SNARKs)
+- Must work offline via QR-based exchange for static attributes (FR-7a)
+- Credentials bound to device via hardware-backed keystore (Android Keystore / iOS Secure Enclave)
+- Every proof must incorporate a fresh verifier-issued nonce (FR-3, FR-6)
+</critical_constraints>
+
+<coding_guidelines>
+- Use local virtual environments when working with Python packages
+- Reference SRS requirements by ID (e.g. FR-1, FR-7a) in code comments
+- All security-sensitive code must trace back to a documented requirement in docs/srs.md
+</coding_guidelines>
+
+<architecture_change_guard>
+⚠️ MANDATORY: If a proposed change would affect ANY of the following, you MUST stop and warn the user BEFORE implementing it:
+- Actors / party model (adding, removing, or changing Prover, Verifier, or Authority roles)
+- Cryptographic stack (replacing BBS+, Bulletproofs, or Schnorr PoK; switching curve groups; adding/removing proof systems)
+- Core constraints (data minimization, no trusted setup, offline-first, device binding, nonce strategy)
+- Transport channels (changing offline/online exchange, adding new channels)
+- Functional requirements (adding, removing, or modifying FR-1 through FR-9)
+- Non-functional requirements (changing NFR-1 through NFR-4)
+- Credential lifecycle (issuance flow, status sync, revocation, attribute classification)
+
+Steps:
+1. STOP — Do not implement the change yet
+2. WARN — Explain what part of the architecture would be affected, what the current design says (reference docs/srs.md), what the change would look like, and downstream impacts
+3. ASK — Get explicit confirmation from the user before proceeding
+4. UPDATE — If confirmed, update ALL of these files to reflect the change:
+   docs/srs.md, docs/requirements.md (if affected), AGENTS.md, CLAUDE.md,
+   .agents/rules/project-context.md, .agents/skills/zk-srs/SKILL.md,
+   .agents/skills/zk-requirements/SKILL.md, .github/copilot-instructions.md,
+   .cursor/rules/project-context.mdc, .cursor/rules/zk-srs.mdc,
+   .cursor/rules/zk-requirements.mdc, .windsurfrules (this file)
+
+Never silently change the architecture. Even if the change seems small, flag it.
+</architecture_change_guard>

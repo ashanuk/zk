@@ -1,0 +1,26 @@
+---
+description: "Security requirements reference for ZK Identity Verification Engine. Use when working on security features, threat modeling, privacy, or user-facing verification flows."
+globs: ["src/**/*", "lib/**/*", "core/**/*"]
+alwaysApply: false
+---
+
+# Security Requirements Reference
+
+When working on security features, threat modeling, privacy implementation, or user-facing verification flows, read the full requirements analysis:
+
+**Read `docs/requirements.md` for the complete analysis.**
+
+## Quick Reference — Security Requirements
+
+| Requirement | Core Principle |
+|------------|----------------|
+| Data minimization | Verifier learns only the specific fact needed |
+| Holder-binding | Document must belong to the person presenting it |
+| Authenticity | Provably issued by a legitimate authority |
+| Freshness / Validity | Not expired, not revoked |
+| Non-repudiation | Issuer can't deny having issued the credential |
+| Verifier non-retention | Don't store sensitive data you don't need |
+| Replay prevention | Proof shown once is not reusable |
+| Unlinkability | Different verifiers can't correlate proofs |
+| Usability | Fast enough for real-world use |
+| Trusted issuance chain | Small set of trusted authorities |

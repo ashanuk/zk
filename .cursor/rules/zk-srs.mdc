@@ -1,0 +1,32 @@
+---
+description: "Full SRS reference for ZK Identity Verification Engine. Use when working on cryptographic protocols, credential flows, proof generation/verification, or architecture decisions."
+globs: ["src/**/*", "lib/**/*", "core/**/*", "crypto/**/*"]
+alwaysApply: false
+---
+
+# SRS Reference
+
+When working on architecture, cryptographic protocols, credential issuance, selective disclosure, proof generation/verification, or transport channels, read the full SRS:
+
+**Read `docs/srs.md` for the complete specification.**
+
+## Quick Reference — Functional Requirements
+
+| ID | Summary |
+|----|---------|
+| FR-1 | Credential Issuance (static attributes, signed by Authority) |
+| FR-1b | Status Sync (dynamic attributes, opportunistic refresh) |
+| FR-2 | Selective Disclosure (ZK predicate proofs, no raw values) |
+| FR-3 | Nonce Binding (fresh nonce in every proof) |
+| FR-4 | Range Proofs (numeric predicates without revealing values) |
+| FR-5 | Proof Verification (independent, using Authority public key) |
+| FR-6 | Nonce Lifecycle (one-time use, reject reused nonces) |
+| FR-7a | Offline QR-based exchange (no network) |
+| FR-7b | Online encrypted channel (TLS + nonce) |
+| FR-8 | Result-Only Output (verifier gets yes/no only) |
+| FR-9 | Revocation Check (dynamic status refresh) |
+
+## Crypto Stack
+
+BBS+ signatures (selective disclosure) + Bulletproofs (range proofs), no trusted setup.
+Open item: binding Bulletproofs to BBS+ across curve groups — see SRS Section 4.1.1.

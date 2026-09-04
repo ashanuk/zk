@@ -1,0 +1,50 @@
+---
+description: "Core project context for the ZK Identity Verification Engine. Provides architecture overview, cryptographic stack, and key constraints."
+globs: []
+alwaysApply: true
+---
+
+# Zero-Knowledge Identity Verification Engine
+
+## Project Overview
+
+This project implements a Zero-Knowledge Identity Verification Engine — a cryptographic system where a Prover can prove predicates about their identity attributes (e.g. "age ≥ 18") to a Verifier, without revealing the underlying values.
+
+## Required Documentation
+
+Before implementing features or making architectural decisions, read:
+- `docs/srs.md` — Full SRS with functional requirements (FR-1 through FR-9), non-functional requirements, and design rationale
+- `docs/requirements.md` — Security requirements analysis and use cases
+
+## Architecture (Three-Party Model)
+
+- **Prover**: Holds authority-signed credentials on-device; generates ZK proofs
+- **Verifier**: Requests and verifies proofs; receives only yes/no predicate results
+- **Authority**: Issues signed credentials; not involved during verification
+
+## Cryptographic Stack
+
+- **BBS+ Signatures** (BLS12-381) for selective disclosure
+- **Bulletproofs** for range proofs (e.g. "age ≥ 18")
+- **Schnorr-style PoK** for nonce binding
+- Libraries: `pairing_crypto`, Hyperledger AnonCreds, `arkworks-rs`, `dalek-cryptography/bulletproofs`
+
+## Critical Constraints
+
+- Verifier MUST NEVER receive raw attribute values — only predicate results
+- No trusted setup ceremonies
+- Must work offline via QR-based exchange for static attributes (FR-7a)
+- Credentials bound to device via hardware-backed keystore
+- Every proof incorporates a fresh verifier-issued nonce
+- Use local virtual environments for Python packages
+
+## ⚠️ Architecture Change Guard (MANDATORY)
+
+If a proposed change would affect the actors/party model, cryptographic stack (BBS+, Bulletproofs, Schnorr PoK), core constraints (data minimization, no trusted setup, offline-first, device binding, nonce strategy), transport channels, functional requirements (FR-1 through FR-9), non-functional requirements (NFR-1 through NFR-4), or credential lifecycle:
+
+1. **STOP** — Do not implement the change yet
+2. **Warn the user** — Explain what part of the architecture would be affected and what the current design says (reference `docs/srs.md`)
+3. **Ask for explicit confirmation** before proceeding
+4. **If confirmed**, update `docs/srs.md`, `docs/requirements.md` (if affected), and ALL editor config files: `AGENTS.md`, `CLAUDE.md`, `.agents/rules/project-context.md`, `.agents/skills/zk-srs/SKILL.md`, `.agents/skills/zk-requirements/SKILL.md`, `.github/copilot-instructions.md`, `.cursor/rules/*.mdc` (including this file), `.windsurfrules`
+
+> **Never silently change the architecture.**
