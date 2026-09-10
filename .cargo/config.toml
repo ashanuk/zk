@@ -1,0 +1,12 @@
+# Cargo configuration for the ZK Identity Engine workspace.
+#
+# NOTE: On Windows machines with WDAC/AppLocker restrictions, Cargo build
+# scripts are blocked from running in D:\Projects\. Work around this by
+# setting CARGO_TARGET_DIR to a user-profile path before running cargo:
+#
+#   $env:CARGO_TARGET_DIR = "$env:USERPROFILE\.cargo\zk-target"
+#   $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+#   cargo test --workspace
+#
+# Do NOT set target-dir here — it would be a Windows-absolute path that
+# breaks when the project is mounted inside a Docker/Linux container.

@@ -10,6 +10,7 @@ Before implementing any feature, generating code, or making architectural decisi
 
 - **Software Requirements Specification**: See `docs/srs.md` — contains all functional requirements (FR-1 through FR-9), non-functional requirements (NFR-1 through NFR-4), design rationale, and cryptographic scheme decisions.
 - **Requirements Analysis**: See `docs/requirements.md` — contains the problem statement, security requirements, threat model, and use cases.
+- **Architecture Decisions**: See `docs/decisions/` for historical technical decisions, specifically `docs/decisions/0001-cbor-and-qr-transport-limits.md` regarding CBOR serialization and QR transport limits.
 
 ## Architecture (Three-Party Model)
 

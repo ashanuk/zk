@@ -1,0 +1,23 @@
+[package]
+name    = "zk-verifier"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zk-core      = { path = "../zk-core" }
+zk-authority = { path = "../zk-authority" }
+zk-prover    = { path = "../zk-prover" }
+serde        = { workspace = true }
+thiserror    = { workspace = true }
+rand         = { workspace = true }
+rand_core    = { workspace = true }
+ark-std      = { workspace = true }
+ark-ff       = { workspace = true }
+ark-ec       = { workspace = true }
+ark-bls12-381     = { workspace = true }
+ark-serialize     = { workspace = true }
+ark-crypto-primitives = { workspace = true }
+sha2         = { workspace = true }
+chrono       = { workspace = true }
+cbor4ii      = { workspace = true }
+

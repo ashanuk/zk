@@ -157,20 +157,38 @@ We evaluated:
 
 BBS+ over BLS12-381 and standard Bulletproofs (e.g. dalek-cryptography's implementation, over Ristretto25519) operate over different groups, so a Bulletproof can't directly range-prove a value that's hidden inside a BBS+ signature without an explicit linking step.
 
-We'll need one of:
+We chose a **custom Sigma protocol linking proof** over BLS12-381. This avoids the proof-size and performance overhead of re-implementing Bulletproofs over BLS12-381, and keeps the range proof entirely within the arkworks BLS12-381 group.
 
-**(a)** a Bulletproofs implementation instantiated over a BLS12-381-compatible group (e.g. via arkworks-rs's curve backends instead of dalek), or
+**Resolved design — the Sigma protocol linking proof:**
 
-**(b)** a separate equality/linking proof (a Sigma protocol) proving the Pedersen commitment inside the Bulletproof opens to the same value as the corresponding hidden attribute in the BBS+ proof.
+The linking proof binds the Pedersen commitment `C = m[k]·G + r·H` (used by the range proof) to the hidden BBS+ attribute `m[k]` at index `k`. It reuses the BBS+ Fiat-Shamir challenge `c` across both proofs.
 
-This is an **open design item**, not a solved plug-in — flagging it here as a risk to resolve during implementation, not assuming it away.
+*Prover generates:*
+1. Recover the per-attribute BBS+ randomizer: `m̃[k] = m̂[k] − c·m[k]`
+2. Draw fresh random `r̃ ← Fr`
+3. Compute Schnorr commitment: `T = m̃[k]·G + r̃·H`
+4. Compute response: `r_hat = r̃ + c·r`
+
+*Verifier checks:*
+```
+m̂[k]·G + r_hat·H == T + c·C
+```
+
+Correctness: both sides expand to `m̃[k]·G + c·m[k]·G + r̃·H + c·r·H`. Soundness: a cheating prover who claims `C` commits to a different `m'[k] ≠ m[k]` cannot produce a valid `T` without knowing `m̃[k]`, which requires knowing the correct `m[k]` used in BBS+ proof generation.
+
+#### 4.1.2 Range Proof Bit-Width
+
+The range proof operates on the **shifted DOB gap** `shifted = cutoff_days − dob_days` (where `cutoff_days` is today minus the age threshold). For a 28-year-old proving age ≥ 18, the shifted value is approximately 3,650 days (10 years × 365), which requires 12 bits (2¹² = 4,096 > 3,650).
+
+We set `MAX_BITS = 16` (2¹⁶ = 65,535 days ≈ 179 years) to cover all realistic age predicates with headroom. Proof size at n=16: 16 × (2 G1 + 4 Fr) ≈ 3,584 bytes, which fits comfortably within QR code capacity limits (FR-7a).
 
 **Why:**
 - BBS+ lets the Authority sign the whole attribute set once at enrolment (FR-1), and then at verification time the Prover just proves it holds a valid signature while revealing only the proofs for what's needed — exactly FR-2 and FR-4, no trusted setup ceremony needed.
-- We added Bulletproofs on top specifically because BBS+ alone doesn't do range proofs natively, and we need that for things like "over 18" without revealing the actual birthdate. No trusted setup needed here either [1].
+- We added a custom Sigma-based range proof on top specifically because BBS+ alone doesn't do range proofs natively, and we need that for things like "over 18" without revealing the actual birthdate. No trusted setup needed here either [1].
 - We ruled out zk-SNARKs mainly because of the trusted setup — a bad fit for a system whose whole point is reducing trust — plus the circuit-design overhead is more than we want at this stage.
 - We ruled out plain Schnorr/Sigma as the main scheme because disclosing more than one attribute would mean stacking a separate proof per attribute. That said, we're still using a Schnorr-style proof-of-knowledge for the nonce-binding part (Section 4.7), since that's just binding one value, not a multi-attribute disclosure problem.
 - CL Signatures got ruled out mainly on mobile performance for the standard Strong-RSA-based construction, where keys and proofs end up bigger than we'd like, against the "low friction" requirement from Deliverable 1; pairing-based CL variants exist but BBS+ is the more standard, better-tooled version of the same idea.
+
 
 ### 4.2 Data Minimization (FR-2, FR-4)
 

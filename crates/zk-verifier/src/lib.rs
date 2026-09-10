@@ -1,0 +1,18 @@
+//! # zk-verifier
+//!
+//! Verifier-side operations for the ZK Identity Verification Engine.
+//!
+//! ## What this crate implements
+//!
+//! - **FR-5** — Proof verification: BBS+ PoK, range proof, linking proof.
+//! - **FR-6** — Nonce lifecycle: single-use nonces with TTL.
+//! - **FR-8** — Result-only output: opaque `VerificationFailed` errors.
+
+pub mod nonce;
+pub mod packet_verify;
+pub mod verify;
+
+pub use nonce::NonceStore;
+pub use packet_verify::verify_assembled_packet;
+pub use verify::verify_bbs_proof;
+

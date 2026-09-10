@@ -28,6 +28,10 @@ dist/
 build/
 target/
 
+# Rust
+Cargo.lock
+debug/
+
 # Node
 node_modules/
 *.pdf

@@ -1,0 +1,545 @@
+//! ProofPacket assembly — the Prover's top-level orchestration.
+//!
+//! This module provides a single high-level function `assemble_proof_packet`
+//! that the Prover app calls with a credential and a `ProofRequest`, and
+//! receives back a fully assembled `ProofPacket` ready to send to the Verifier.
+//!
+//! # What It Orchestrates
+//!
+//! For each predicate in the `ProofRequest`:
+//!
+//! ```text
+//! 1. Encode the relevant attribute to an Fr scalar (using attribute.rs).
+//! 2. Compute a Pedersen commitment C = m·G + r·H (using commitment.rs).
+//! 3. Generate a BbsProof (using bbs_proof.rs) — proves credential is valid.
+//! 4. Generate a RangeProof (using range_proof.rs) — proves predicate holds.
+//! 5. Generate a LinkingProof (using link.rs) — proves C commits to m[k].
+//! ```
+//!
+//! All three proof components are then serialised and packed into a
+//! `ProofPacket` struct (defined in `zk-core`) for transport.
+//!
+//! # Design: One BBS+ Proof, Multiple Range Proofs
+//!
+//! The `BbsProof` is generated once, covering ALL attributes simultaneously.
+//! Each predicate gets its own `RangeProof` and `LinkingProof`.
+//!
+//! This is more efficient than generating a separate BBS+ proof per predicate:
+//! one pairing check (the most expensive operation) covers the whole credential.
+//!
+//! # Data Minimisation
+//!
+//! This function deliberately encodes only what is necessary:
+//! - The `ProofPacket` contains no raw attribute scalars.
+//! - Blinding factors are dropped (zeroized) after the commitment is built.
+//! - The credential struct is borrowed, not cloned or serialised.
+
+use chrono::Utc;
+use rand_core::{CryptoRng, RngCore};
+use serde::{Deserialize, Serialize};
+
+use zk_authority::keys::PublicKey;
+use zk_core::{
+    Attribute, BlindingFactor, Commitment, CommitmentParams,
+    Credential, CredentialSchema, Predicate, PredicateOp, ZkError,
+};
+
+use crate::bbs_proof::{generate_bbs_proof, BbsProof};
+use crate::link::{generate_linking_proof, LinkingProof};
+use crate::range_proof::{prove_range, RangeProof};
+
+// ============================================================================
+// AssembledPacket — the rich in-memory proof before serialization
+// ============================================================================
+
+/// The fully-assembled proof, in typed form, before serialization.
+///
+/// This is what the Prover holds in memory between generation and transport.
+/// For transport (QR or online), all fields are serialized to bytes and
+/// packed into `zk_core::ProofPacket`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssembledPacket {
+    /// The BBS+ Proof-of-Knowledge — proves credential validity.
+    pub bbs_proof: BbsProof,
+
+    /// Per-predicate proofs, in the same order as the `ProofRequest.predicates`.
+    pub predicate_proofs: Vec<PredicateProofBundle>,
+
+    /// The nonce from the `ProofRequest` (echoed back for the Verifier).
+    pub nonce: [u8; 32],
+
+    /// The credential ID (for optional revocation check by the Verifier).
+    pub credential_id: String,
+
+    /// The credential expiry (for local freshness check by the Verifier).
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// One range proof + linking proof bundle for a single predicate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PredicateProofBundle {
+    /// Which predicate this bundle proves.
+    pub predicate: Predicate,
+
+    /// The range proof for this predicate's attribute.
+    pub range_proof: RangeProof,
+
+    /// The linking proof connecting the range proof's Pedersen commitment to
+    /// the BBS+ attribute at `linking_proof.attr_index`.
+    pub linking_proof: LinkingProof,
+}
+
+// ============================================================================
+// High-level assembly
+// ============================================================================
+
+/// Assemble a complete proof packet from a credential and a list of predicates.
+///
+/// # Parameters
+///
+/// - `pk`:         the Authority's public key.
+/// - `credential`: the Prover's stored credential (sensitive — not modified).
+/// - `schema`:     the credential schema (maps predicate field names to indices).
+/// - `predicates`: the predicates from the `ProofRequest`.
+/// - `nonce`:      the 32-byte nonce from the `ProofRequest`.
+/// - `params`:     the Pedersen commitment parameters.
+/// - `rng`:        a CSPRNG.
+///
+/// # Returns
+///
+/// An `AssembledPacket` containing all proof components. The caller is
+/// responsible for serializing this for transport (QR or network).
+///
+/// # Errors
+///
+/// - `SchemaMismatch` — credential attribute count doesn't match public key.
+/// - `CryptoError` — a predicate field name is not in the schema, or the
+///   attribute type doesn't support range proofs.
+/// - `CredentialExpired` — the credential has expired.
+pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
+    pk: &PublicKey,
+    credential: &Credential,
+    schema: &CredentialSchema,
+    predicates: &[Predicate],
+    nonce: &[u8; 32],
+    params: &CommitmentParams,
+    rng: &mut R,
+) -> Result<AssembledPacket, ZkError> {
+    // ----- Guard: credential must not be expired -----
+    if !credential.is_valid_at(Utc::now()) {
+        return Err(ZkError::CredentialExpired);
+    }
+
+    // -----------------------------------------------------------------------
+    // Step 1 — Generate the BBS+ proof.
+    //
+    // This proves credential validity for ALL attributes in one shot.
+    // The BBS+ challenge (Fiat-Shamir scalar) is the shared anchor that
+    // all subsequent linking proofs bind to.
+    // -----------------------------------------------------------------------
+    let bbs_proof = generate_bbs_proof(pk, credential, nonce, rng)?;
+
+    // -----------------------------------------------------------------------
+    // Step 2 — For each predicate, generate range proof + linking proof.
+    // -----------------------------------------------------------------------
+    let mut predicate_proofs: Vec<PredicateProofBundle> = Vec::with_capacity(predicates.len());
+
+    for predicate in predicates {
+        let bundle = prove_predicate(
+            pk, credential, schema, predicate, &bbs_proof, nonce, params, rng,
+        )?;
+        predicate_proofs.push(bundle);
+    }
+
+    Ok(AssembledPacket {
+        bbs_proof,
+        predicate_proofs,
+        nonce: *nonce,
+        credential_id: credential.id.clone(),
+        expires_at: credential.expires_at,
+    })
+}
+
+/// Generate the range proof + linking proof for one predicate.
+///
+/// # Two Commitments
+///
+/// There are two different numeric values in play:
+///
+/// 1. `attr_scalar` — the raw attribute scalar (e.g. days-since-epoch for DOB).
+///    The BBS+ proof signs this value. The **linking proof** must commit to
+///    this scalar to prove it was signed.
+///
+/// 2. `value_u64` — the numeric value the range proof operates on.
+///    For `AgeAtLeast`, this is `cutoff_days - dob_days` (the shifted age gap).
+///    The **range proof** commits to this scalar to prove the predicate.
+///
+/// Both commitments are included in the proof bundle. The Verifier checks:
+/// - Linking: `C_attr` commits to the same scalar as BBS+ attribute k.
+/// - Range: `C_range` commits to a value ≥ 0 (already shifted, so lower=0).
+///
+/// The relationship between the two (that `C_range` is derived from `C_attr`)
+/// is established by the proof structure and the schema, not by an additional
+/// cryptographic proof — in this architecture they are proven independently.
+fn prove_predicate<R: RngCore + CryptoRng>(
+    _pk: &PublicKey,
+    credential: &Credential,
+    schema: &CredentialSchema,
+    predicate: &Predicate,
+    bbs_proof: &BbsProof,
+    nonce: &[u8; 32],
+    params: &CommitmentParams,
+    rng: &mut R,
+) -> Result<PredicateProofBundle, ZkError> {
+    // ----- Resolve predicate field to a schema index -----
+    let attr_index = schema
+        .fields
+        .iter()
+        .position(|f| f.name == predicate.field)
+        .ok_or_else(|| {
+            ZkError::CryptoError(format!(
+                "predicate field '{}' not found in schema",
+                predicate.field
+            ))
+        })?;
+
+    // Confirm the schema marks this field as range-provable.
+    if !schema.fields[attr_index].range_provable {
+        return Err(ZkError::CryptoError(format!(
+            "field '{}' is not marked range_provable in schema",
+            predicate.field
+        )));
+    }
+
+    let attr = &credential.attributes[attr_index];
+
+    // ----- Compute the numeric value for the range proof -----
+    let (value_u64, lower_bound, _cutoff_days) = compute_range_value(attr, predicate)?;
+
+    // ----- Blinding Factor Synchronization -----
+    // To cryptographically bind the RangeProof to the LinkingProof, they MUST
+    // share a deterministic relationship in their blinding factors.
+    // Otherwise the Verifier cannot verify C_range is derived from C_link.
+    let shared_blinding = BlindingFactor::random(rng);
+
+    // ----- Commitment for the range proof: commits to value_u64 -----
+    use ark_bls12_381::Fr;
+    let value_scalar = Fr::from(value_u64);
+    
+    // For AgeAtLeast: C_range = (cutoff - dob)*G + r*H. We use r = shared_blinding.
+    // For IntegerAtLeast: C_range = attr*G + r*H. We use r = shared_blinding.
+    let range_commitment = Commitment::commit(params, &value_scalar, &shared_blinding);
+
+    // ----- Range proof: proves value_u64 >= lower_bound -----
+    let n_bits = required_bits(value_u64.saturating_sub(lower_bound).max(1));
+    let range_proof = prove_range(
+        params,
+        value_u64,
+        &shared_blinding,
+        &range_commitment,
+        lower_bound,
+        n_bits,
+        nonce,
+        rng,
+    )?;
+
+    // ----- Commitment for linking: commits to the raw BBS+ attribute scalar -----
+    let attr_scalar = attr.to_scalar("attr")?;
+    
+    // For AgeAtLeast: C_link = dob*G - r*H. (so C_range + C_link = cutoff*G)
+    // For IntegerAtLeast: C_link = attr*G + r*H. (so C_range = C_link)
+    let link_blinding = match predicate.op {
+        PredicateOp::AgeAtLeast => shared_blinding.negate(),
+        PredicateOp::IntegerAtLeast => shared_blinding.clone(),
+    };
+    
+    let link_commitment = Commitment::commit(params, &attr_scalar, &link_blinding);
+
+    let linking_proof = generate_linking_proof(
+        bbs_proof, &link_commitment, &link_blinding, &attr_scalar, attr_index, params, rng,
+    )?;
+
+    // Both `range_blinding` and `link_blinding` are dropped here —
+    // ZeroizeOnDrop clears them from RAM.
+
+    Ok(PredicateProofBundle {
+        predicate: predicate.clone(),
+        range_proof,
+        linking_proof,
+    })
+}
+
+
+/// Determine the numeric value and lower bound for a predicate.
+///
+/// For `AgeAtLeast`: the BBS+ proof signs the DOB encoded as **days since
+/// the Unix epoch**. The range proof must operate on this same scalar. To
+/// prove "age ≥ threshold_years", we prove:
+///   `dob_days ≤ today_days − threshold_years_in_days`
+///
+/// i.e., the date-of-birth (days since epoch) is less than or equal to the
+/// date that is exactly `threshold_years` ago. A smaller dob_days means an
+/// older person, so "dob ≤ cutoff" is equivalent to "age ≥ threshold_years".
+///
+/// Returns `(value, lower_bound, cutoff_days)` where the range proof proves `value ≥ lower_bound`.
+/// For DOB we flip the comparison so the returned tuple is in the same direction.
+fn compute_range_value(attr: &Attribute, predicate: &Predicate) -> Result<(u64, u64, Option<u64>), ZkError> {
+    use chrono::{Datelike, NaiveDate, Utc};
+    match &predicate.op {
+        PredicateOp::AgeAtLeast => {
+            // The DOB stored as days since Unix epoch (the BBS+ scalar).
+            let dob_days = match attr {
+                Attribute::Date(s) => {
+                    let date = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                        .map_err(|e| ZkError::CryptoError(format!("DOB parse failed: {e}")))?;
+                    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+                    let days = date.signed_duration_since(epoch).num_days();
+                    if days < 0 {
+                        return Err(ZkError::CryptoError("DOB before epoch".into()));
+                    }
+                    days as u64
+                }
+                _ => return Err(ZkError::CryptoError("AgeAtLeast needs a Date attribute".into())),
+            };
+
+            // Compute the cutoff date = today minus threshold_years.
+            // Any person born ON or BEFORE the cutoff has age ≥ threshold_years.
+            //
+            // We prove: dob_days ≤ cutoff_days, equivalently: cutoff_days - dob_days ≥ 0.
+            // By negating, we flip to a ≥ range: shifted_value = cutoff_days - dob_days ≥ 0.
+            let today = Utc::now().date_naive();
+            let threshold = predicate.threshold as i32;
+            // Cutoff date: exact birthday threshold_years ago.
+            let cutoff = NaiveDate::from_ymd_opt(
+                today.year() - threshold,
+                today.month(),
+                today.day(),
+            )
+            .unwrap_or_else(|| {
+                // Feb 29 edge case: if today is Feb 29 and we subtract years,
+                // fall back to Feb 28 of that year.
+                NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), 28).unwrap()
+            });
+            let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+            let cutoff_days = cutoff.signed_duration_since(epoch).num_days() as u64;
+
+            // shifted = cutoff_days - dob_days ≥ 0 (older DOB = smaller days-since-epoch = larger shift)
+            if dob_days > cutoff_days {
+                return Err(ZkError::CryptoError(format!(
+                    "age predicate is false: dob_days {dob_days} > cutoff_days {cutoff_days}"
+                )));
+            }
+            let shifted = cutoff_days - dob_days;
+
+            // Range proof: proves shifted ∈ [0, 2^n).
+            // We set lower_bound = 0 (the shift already handles the age check).
+            Ok((shifted, 0, Some(cutoff_days)))
+        }
+        PredicateOp::IntegerAtLeast => {
+            // Integer attribute — value and threshold are in the same units.
+            let v = match attr {
+                Attribute::Integer(n) => *n as u64,
+                _ => return Err(ZkError::CryptoError("IntegerAtLeast needs an Integer attribute".into())),
+            };
+            Ok((v, predicate.threshold, None))
+        }
+    }
+}
+
+
+/// Compute the minimum number of bits needed to represent `value` in binary.
+///
+/// For age predicates, the range proof is over the **shifted gap**:
+///   `shifted = cutoff_days - dob_days`
+/// This can be ~3650 days per decade of excess age, needing up to 12+ bits.
+/// We allow up to 16 bits (2^16 = 65535 days ≈ 179 years) — sufficient for
+/// any real-world age predicate. This matches the range_proof MAX_BITS update.
+fn required_bits(value: u64) -> usize {
+    if value == 0 {
+        return 1;
+    }
+    let bits = (64 - value.leading_zeros()) as usize;
+    bits.clamp(1, 16)
+}
+
+// verify_assembled_packet lives in zk-verifier (src/packet_verify.rs)
+// to avoid a cyclic dependency (zk-verifier → zk-prover → zk-verifier).
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::thread_rng;
+    use zk_authority::{issue, keygen};
+    use zk_core::{AttributeFieldMeta, CredentialSchema};
+
+    fn setup() -> (
+        PublicKey,
+        Credential,
+        CredentialSchema,
+        CommitmentParams,
+        [u8; 32],
+    ) {
+        let mut rng = thread_rng();
+        let attrs = vec![
+            Attribute::Date("1998-05-15".into()), // index 0: DOB (range-provable)
+            Attribute::Text("199812345V".into()), // index 1: NIC
+            Attribute::Text("Alice".into()),       // index 2: Name
+        ];
+        let schema = CredentialSchema {
+            fields: vec![
+                AttributeFieldMeta { name: "dob".into(), range_provable: true },
+                AttributeFieldMeta { name: "nic".into(), range_provable: false },
+                AttributeFieldMeta { name: "name".into(), range_provable: false },
+            ],
+        };
+        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen");
+        let cred = issue(&sk, &pk, &schema, attrs, "ID-001", 5, &mut rng).expect("issue");
+        let params = CommitmentParams::default();
+        let nonce = [77u8; 32];
+        (pk, cred, schema, params, nonce)
+    }
+
+    #[test]
+    fn packet_assembly_succeeds() {
+        // Smoke test: assemble_proof_packet must not error for a valid credential.
+        // Full end-to-end including verification is tested in zk-verifier.
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+        };
+
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
+        assert!(result.is_ok(), "packet assembly must succeed: {:?}", result);
+    }
+
+    #[test]
+    fn expired_credential_is_rejected() {
+        use chrono::Duration;
+        let mut rng = thread_rng();
+        let (pk, mut cred, schema, params, nonce) = setup();
+
+        // Force expiry
+        cred.expires_at = Utc::now() - Duration::days(1);
+
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+        };
+
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
+        assert!(
+            matches!(result, Err(ZkError::CredentialExpired)),
+            "expired credential must be rejected at assembly time"
+        );
+    }
+
+    #[test]
+    fn non_range_provable_field_is_rejected() {
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        // NIC is not range_provable in the schema
+        let predicate = Predicate {
+            field: "nic".into(),
+            op: PredicateOp::IntegerAtLeast,
+            threshold: 0,
+        };
+
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
+        assert!(result.is_err(), "non-range-provable field must be rejected");
+    }
+
+    #[test]
+    fn assembly_fails_for_unknown_field() {
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let predicate = Predicate {
+            field: "blood_type".into(), // Not in schema
+            op: PredicateOp::IntegerAtLeast,
+            threshold: 0,
+        };
+
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
+        assert!(
+            matches!(result, Err(ZkError::CryptoError(..))),
+            "unknown field must return CryptoError"
+        );
+    }
+
+    #[test]
+    fn multiple_predicates_assembled_correctly() {
+        let mut rng = thread_rng();
+        
+        let attrs = vec![
+            Attribute::Date("1998-05-15".into()),
+            Attribute::Text("199812345V".into()),
+            Attribute::Text("Alice".into()),
+            Attribute::Integer(60000), // income
+        ];
+        let schema = CredentialSchema {
+            fields: vec![
+                AttributeFieldMeta { name: "dob".into(), range_provable: true },
+                AttributeFieldMeta { name: "nic".into(), range_provable: false },
+                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta { name: "income".into(), range_provable: true },
+            ],
+        };
+        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen");
+        let cred = issue(&sk, &pk, &schema, attrs, "ID-001", 5, &mut rng).expect("issue");
+        let params = CommitmentParams::default();
+        let nonce = [77u8; 32];
+
+        // Prover is asked to prove age >= 18 AND income >= 50000
+        let predicates = vec![
+            Predicate {
+                field: "dob".into(),
+                op: PredicateOp::AgeAtLeast,
+                threshold: 18,
+            },
+            Predicate {
+                field: "income".into(),
+                op: PredicateOp::IntegerAtLeast,
+                threshold: 50000,
+            },
+        ];
+
+        let packet = assemble_proof_packet(
+            &pk, &cred, &schema, &predicates, &nonce, &params, &mut rng,
+        ).expect("multi-predicate assembly must succeed");
+
+        // The packet must contain 2 predicate proofs (one per predicate)
+        assert_eq!(packet.predicate_proofs.len(), 2);
+    }
+
+    #[test]
+    fn zero_predicates_assembled_correctly() {
+        // Pure selective disclosure: the Verifier only wants to know if the
+        // Prover has a valid credential, without proving any numeric limits.
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let packet = assemble_proof_packet(
+            &pk, &cred, &schema, &[], &nonce, &params, &mut rng,
+        ).expect("zero-predicate assembly must succeed");
+
+        assert!(packet.predicate_proofs.is_empty(), "no predicate proofs should be generated");
+    }
+}

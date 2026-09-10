@@ -1,0 +1,71 @@
+[workspace]
+members = [
+    "crates/zk-core",
+    "crates/zk-authority",
+    "crates/zk-prover",
+    "crates/zk-verifier",
+]
+resolver = "2"
+
+# -----------------------------------------------------------------------------
+# Workspace-wide dependency versions
+#
+# ALL crypto dependencies are pinned to exact versions with "=".
+# In cryptographic code, a silent patch-level upgrade can alter behaviour
+# or introduce a vulnerability. Exact pins ensure reproducible, auditable
+# builds. Only bump versions intentionally after reviewing the changelog.
+# -----------------------------------------------------------------------------
+[workspace.dependencies]
+
+# --- Serialization ---
+# serde + serde_cbor: CBOR (Concise Binary Object Representation) is used
+# instead of JSON because it is binary-compact — critical for fitting proof
+# packets into QR codes (FR-7a). serde provides the derive macros.
+serde       = { version = "=1.0.219", features = ["derive"] }
+cbor4ii     = { version = "=0.3.3", features = ["serde1", "use_std"] }
+
+# --- Error handling ---
+# thiserror: generates Display/Error impls from enums cleanly.
+# Used in libraries (zk-core, zk-authority, etc.).
+# anyhow: used only in test harnesses and binaries, not libraries.
+thiserror = "=2.0.12"
+anyhow    = "=1.0.98"
+
+# --- Memory safety for secrets ---
+# zeroize: overwrites secret values in memory when they are dropped.
+# Without this, the OS may leave plaintext scalars (blinding factors,
+# private keys) in memory pages that could be swapped to disk or read
+# by a side-channel attacker.
+zeroize = { version = "=1.8.1", features = ["derive"] }
+
+# --- Randomness ---
+# rand + rand_core: cryptographically secure random number generation.
+# Required for blinding factors, nonces, and key generation.
+rand      = "=0.8.5"
+rand_core = { version = "=0.6.4", features = ["getrandom"] }
+
+# --- arkworks ecosystem (BLS12-381, same-group approach) ---
+# We use arkworks for ALL elliptic curve operations so that BBS+ proofs
+# and Bulletproof commitments live in the same mathematical group (BLS12-381).
+# This is Option 1 from our architectural decision — avoiding cross-group
+# linking proofs entirely.
+ark-std              = "=0.5.0"
+ark-ff               = "=0.5.0"   # Finite field arithmetic
+ark-ec               = "=0.5.0"   # Elliptic curve group operations
+ark-bls12-381        = "=0.5.0"   # The BLS12-381 curve and its scalar field
+ark-serialize        = "=0.5.0"   # CanonicalSerialize / CanonicalDeserialize
+ark-crypto-primitives = "=0.5.0"  # Pedersen commitments, hash-to-field
+
+# --- Hashing ---
+# sha2: used for hashing string attributes into BLS12-381 scalars.
+sha2 = "=0.10.9"
+
+# --- Testing ---
+proptest = "=1.5.0"
+
+# --- JSON (for public key serialization during development) ---
+serde_json = "=1.0.140"
+
+# --- Timestamp handling ---
+# chrono: date/time arithmetic for converting DOB to age, credential expiry.
+chrono = { version = "=0.4.41", features = ["serde"] }

@@ -1,0 +1,23 @@
+[package]
+name    = "zk-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Shared dependencies inherited from workspace
+serde       = { workspace = true }
+cbor4ii     = { workspace = true }
+thiserror   = { workspace = true }
+zeroize     = { workspace = true }
+rand_core   = { workspace = true }
+ark-std      = { workspace = true }
+ark-ff      = { workspace = true }
+ark-ec      = { workspace = true }
+ark-bls12-381    = { workspace = true }
+ark-serialize    = { workspace = true }
+ark-crypto-primitives = { workspace = true }
+sha2        = { workspace = true }
+chrono      = { workspace = true }
+
+[dev-dependencies]
+rand        = { workspace = true }
