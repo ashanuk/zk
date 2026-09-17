@@ -77,8 +77,26 @@ use ark_serialize::CanonicalSerialize;
 use sha2::{Digest, Sha256};
 
 use zk_authority::keys::CredentialPublicKey;
-use zk_core::ZkError;
-use zk_prover::BbsProof;
+use zk_core::{CommitmentParams, ZkError};
+use zk_prover::{AggregatedRangeProof, BbsProof, RangeProof};
+
+/// Verify an aggregated logarithmic Bulletproof range transcript.
+pub fn verify_aggregated_range(
+    params: &CommitmentParams,
+    proof: &AggregatedRangeProof,
+    nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    zk_prover::verify_aggregated_range(params, proof, nonce)
+}
+
+/// Verify a logarithmic Bulletproof range proof at the verifier boundary.
+pub fn verify_range_proof(
+    params: &CommitmentParams,
+    proof: &RangeProof,
+    nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    zk_prover::verify_range_proof(params, proof, nonce)
+}
 
 // ============================================================================
 // Main verification function

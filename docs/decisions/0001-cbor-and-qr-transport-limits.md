@@ -1,10 +1,14 @@
 # ADR-0001: CBOR Serialization and QR Transport Capacity Limitations
 
 ## Status
-Accepted
+Superseded in part by ADR-0002
 
 ## Date
 2026-09-10
+
+ADR-0002 records the implemented logarithmic Bulletproof range proof and the
+final compact CBOR byte-string representation. The historical observations
+below describe the state before issue #2 was resolved.
 
 ## Context
 The Zero-Knowledge Identity Verification Engine relies on the `arkworks-rs` ecosystem for underlying cryptography (BLS12-381 curve operations, BBS+ signatures, Bulletproofs). For offline exchange (FR-7a), the Software Requirements Specification mandates a compact binary format, explicitly choosing CBOR, transported via QR codes. QR codes have a physical limit of ~2,953 bytes (Version 40, Error Correction L).
@@ -16,10 +20,10 @@ During the implementation of Workspace-Level End-to-End integration tests (`test
 
 ## Decision
 1. **Serialization Alignment**: We will use standard sequence serialization (`serde::Serialize::serialize(&buf, s)`) for cryptographic primitives in our custom serde modules (`g1_serde`, `fr_serde`, etc.) to perfectly align the CBOR serialization with Serde's array deserialization expectations.
-2. **Animated QR / Chunking**: Due to the 17 KB size of the linear Bulletproofs, single-frame static QR codes are insufficient. Offline exchange must employ Animated QR codes (chunked transmission) to satisfy the transport limits outlined in FR-7a, pending a future upgrade to a fully optimized Bulletproof Inner-Product Argument implementation.
+2. **Compact Bulletproof**: The range proof now uses a logarithmic Bulletproof Inner-Product Argument, so the assembled packet targets the single-frame QR capacity in FR-7a. Animated QR / chunking remains the fallback for packets that exceed the negotiated transport limit.
 
 ## Consequences
 - **Positive**: CBOR serialization now correctly round-trips complex nested structs containing `G1Affine` and `Fr` points across the entire system.
 - **Negative (Trade-off)**: Serializing bytes as CBOR sequences rather than byte strings slightly increases the final payload size (as each byte becomes a separate CBOR integer element).
 - **Architecture Requirement**: The Prover wallet (e.g., mobile app) and Verifier scanner must implement QR chunking protocols (like UR encoding / animated QRs) to handle payloads > 3KB. 
-- **Future Work**: The `zk-prover` component must be refactored to implement Bulletproof Inner-Product Arguments to reduce the proof size from 17 KB to < 2 KB, which will ultimately allow the system to revert to single-frame static QR codes.
+- **Future Work**: Measure packet sizes across mobile CBOR implementations and add animated QR chunking for packets that exceed the single-frame target.

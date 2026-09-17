@@ -180,7 +180,7 @@ Correctness: both sides expand to `m̃[k]·G + c·m[k]·G + r̃·H + c·r·H`. S
 
 The range proof operates on the **shifted DOB gap** `shifted = cutoff_days − dob_days` (where `cutoff_days` is today minus the age threshold). For a 28-year-old proving age ≥ 18, the shifted value is approximately 3,650 days (10 years × 365), which requires 12 bits (2¹² = 4,096 > 3,650).
 
-We set `MAX_BITS = 16` (2¹⁶ = 65,535 days ≈ 179 years) to cover all realistic age predicates with headroom. Proof size at n=16: 16 × (2 G1 + 4 Fr) ≈ 3,584 bytes, which fits comfortably within QR code capacity limits (FR-7a).
+We set `MAX_BITS = 16` (2¹⁶ = 65,535 days ≈ 179 years) to cover all realistic age predicates with headroom. The range proof uses a logarithmic inner-product argument, so a 16-bit proof contains four L/R rounds instead of one proof per bit and remains compact enough for the single-frame QR target (FR-7a).
 
 **Why:**
 - BBS+ lets the Authority sign the whole attribute set once at enrolment (FR-1), and then at verification time the Prover just proves it holds a valid signature while revealing only the proofs for what's needed — exactly FR-2 and FR-4, no trusted setup ceremony needed.
