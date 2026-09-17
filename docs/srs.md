@@ -157,7 +157,7 @@ We evaluated:
 
 BBS+ over BLS12-381 and standard Bulletproofs (e.g. dalek-cryptography's implementation, over Ristretto25519) operate over different groups, so a Bulletproof can't directly range-prove a value that's hidden inside a BBS+ signature without an explicit linking step.
 
-We chose a **custom Sigma protocol linking proof** over BLS12-381. This avoids the proof-size and performance overhead of re-implementing Bulletproofs over BLS12-381, and keeps the range proof entirely within the arkworks BLS12-381 group.
+We chose a **custom Sigma protocol linking proof** over BLS12-381. The same-group approach avoids *cross-group* linking (proving equality of scalars across BLS12-381 and Ristretto25519, which is a notoriously difficult and security-critical problem), but an *intra-group* linking proof between the BBS+ attribute commitment and the Pedersen range commitment is still required. Because both commitments live in BLS12-381 G1, this linking proof is a standard Schnorr-style equation adding only 80 bytes per linked attribute (see `link.rs`).
 
 **Resolved design — the Sigma protocol linking proof:**
 
@@ -251,6 +251,8 @@ None of the above needs to be built from cryptographic first principles — matu
 | **Secure on-device storage** | Android Keystore / iOS Secure Enclave-Keychain, platform-native, not a crypto library |
 
 **Practical note**: rather than wiring BBS+ and Bulletproofs together from scratch, evaluating **Hyperledger AnonCreds** as a starting framework is worth doing — it's built for exactly this "issuer signs → holder generates proofs for selected attributes → verifier checks" pattern and already handles a lot of the credential-lifecycle plumbing. It doesn't decide our architecture for us (nonce, offline QR transport, static/dynamic split are still our own design decisions), but it removes a lot of the "did we implement the crypto correctly" risk.
+
+**Current implementation status**: The prototype implements BBS+ proof equations, range proofs (bit-decomposition + OR-proofs), and the intra-group linking proof as custom constructions built on `arkworks-rs` primitives over BLS12-381. This is a deliberate consequence of choosing the same-group approach (Section 4.1.1) — `arkworks` is a cryptographic toolkit, not a ready-made BBS+ library. The custom proof code is mathematically sound and passes comprehensive tests, but has not undergone independent cryptographic audit. Production deployment requires formal audit of the proof equations.
 
 ---
 

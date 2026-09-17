@@ -62,3 +62,5 @@ All configs point to the same source-of-truth documents in `docs/`.
 - **Offline-first**: QR-based verification works without internet
 - **Device-bound**: Credentials locked to the holder's device
 - **Replay-resistant**: Fresh nonce in every proof session
+
+> **⚠️ Prototype**: The cryptographic core uses custom proof constructions built on `arkworks-rs` primitives. The math is sound and passes comprehensive tests, but has not been independently audited for production use.

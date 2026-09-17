@@ -11,7 +11,7 @@
 # Or one-liner:
 #   docker run --rm -v D:/Projects/zk:/workspace -w /workspace rust:1.80-slim cargo test --workspace
 
-FROM rust:1.80-slim
+FROM rust:latest
 
 # Install build dependencies (needed by some Cargo build scripts)
 RUN apt-get update && apt-get install -y \

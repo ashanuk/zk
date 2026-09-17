@@ -1,6 +1,29 @@
-//! BBS+ key types for the Authority.
+//! Authority key types — credential-signing (BBS+) and status-signing (Schnorr).
 //!
-//! # BBS+ Key Structure
+//! # Key Hierarchy
+//!
+//! The Authority maintains two independent keypairs:
+//!
+//! ```text
+//! AuthorityKeySet
+//! ├── credential_sk / credential_pk   — BBS+ keypair
+//! │   Used for: FR-1 credential issuance (multi-attribute signatures)
+//! │   Rotation: rare, requires re-issuance of all credentials
+//! │
+//! └── status_sk / status_pk           — Schnorr keypair on BLS12-381 G1
+//!     Used for: FR-1b/FR-9 signing status objects (revocation, dynamic attrs)
+//!     Rotation: can rotate independently without re-issuing credentials
+//! ```
+//!
+//! # Why Two Separate Keys?
+//!
+//! If a single key served both purposes, compromising the credential-signing
+//! key would also compromise the revocation system. With separate keys:
+//! - The credential key can be kept in a cold HSM (used rarely at enrolment).
+//! - The status key can be in a warm HSM (used more frequently for status updates).
+//! - Either key can be rotated independently.
+//!
+//! # BBS+ Credential Key Structure
 //!
 //! BBS+ requires two distinct types of keys that live in different curve groups:
 //!
@@ -45,6 +68,18 @@
 //!
 //! All generators are derived via hash-to-curve (unknown discrete logs) to
 //! prevent any party from finding a linear relation between them.
+//!
+//! # Status Key Structure (Schnorr)
+//!
+//! Status objects are simple signed blobs (e.g. `{ is_revoked: false,
+//! timestamp: ... }`). They don't need selective disclosure — the Verifier
+//! sees the entire status object. A simple Schnorr signature on BLS12-381 G1
+//! is sufficient and much cheaper than BBS+.
+//!
+//! ```text
+//! StatusSecretKey  — a single Fr scalar
+//! StatusPublicKey  — pk = sk · G1_generator
+//! ```
 
 use ark_bls12_381::{Fr, G1Affine, G1Projective, G2Affine, G2Projective};
 use ark_ec::{
@@ -76,10 +111,10 @@ const DST_H0: &[u8] = b"ZK-IDENTITY-BBS-H0-BLS12381-v1";
 const DST_HI_PREFIX: &[u8] = b"ZK-IDENTITY-BBS-HI-BLS12381-v1-";
 
 // ============================================================================
-// Secret Key
+// Credential Secret Key (BBS+)
 // ============================================================================
 
-/// The Authority's BBS+ secret key.
+/// The Authority's BBS+ secret key for credential issuance.
 ///
 /// This is a single BLS12-381 scalar field element (`Fr`). It is generated
 /// once and stored in a hardware-backed secrets vault on the Authority's server.
@@ -92,11 +127,11 @@ const DST_HI_PREFIX: &[u8] = b"ZK-IDENTITY-BBS-HI-BLS12381-v1-";
 /// is dropped. This prevents the key material from lingering in heap pages,
 /// swap space, or core dumps after the signing operation completes.
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretKey {
+pub struct CredentialSecretKey {
     sk: Fr,
 }
 
-impl SecretKey {
+impl CredentialSecretKey {
     /// Generate a fresh, cryptographically random secret key.
     pub fn random<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
         Self { sk: Fr::rand(rng) }
@@ -128,10 +163,10 @@ impl SecretKey {
 }
 
 // ============================================================================
-// Public Key
+// Credential Public Key (BBS+)
 // ============================================================================
 
-/// The Authority's BBS+ public key.
+/// The Authority's BBS+ public key for credential verification.
 ///
 /// This is distributed to every Verifier and baked into Verifier applications
 /// at compile time or via a trusted update mechanism. It contains:
@@ -145,7 +180,7 @@ impl SecretKey {
 /// For a 6-attribute schema, the public key is approximately:
 ///   1 × G2 (96 bytes) + (2 + 6) × G1 (8 × 48 = 384 bytes) = 480 bytes total.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PublicKey {
+pub struct CredentialPublicKey {
     /// The verifying key: `w = sk · G2`. Used in the pairing-based verification.
     #[serde(
         serialize_with = "serialize_g2",
@@ -182,7 +217,7 @@ pub struct PublicKey {
     pub attribute_count: usize,
 }
 
-impl PublicKey {
+impl CredentialPublicKey {
     /// Serialize to bytes for embedding in Verifier apps.
     pub fn to_bytes(&self) -> Result<Vec<u8>, ZkError> {
         let encoded = serde_json::to_vec(self)
@@ -198,10 +233,140 @@ impl PublicKey {
 }
 
 // ============================================================================
+// Status Secret Key (Schnorr on BLS12-381 G1)
+// ============================================================================
+
+/// The Authority's secret key for signing status objects (revocation, dynamic
+/// attributes).
+///
+/// This is a simple Schnorr key — a single BLS12-381 scalar. It is independent
+/// of the credential-signing key and can be rotated without re-issuing any
+/// credentials.
+///
+/// # Why Schnorr (not BBS+)?
+///
+/// Status objects are simple signed blobs (`{ is_revoked: false, timestamp }`).
+/// They don't need selective disclosure. A Schnorr signature is:
+/// - Simpler to implement correctly
+/// - Faster to sign and verify
+/// - Produces smaller signatures (64 bytes vs ~112 bytes for BBS+)
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct StatusSecretKey {
+    sk: Fr,
+}
+
+impl StatusSecretKey {
+    /// Generate a fresh, cryptographically random status secret key.
+    pub fn random<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
+        Self { sk: Fr::rand(rng) }
+    }
+
+    /// Serialize the secret key to raw bytes for secure storage.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ZkError> {
+        let mut buf = Vec::new();
+        self.sk
+            .serialize_compressed(&mut buf)
+            .map_err(|e| ZkError::CryptoError(format!("status key serialization failed: {e}")))?;
+        Ok(buf)
+    }
+
+    /// Deserialize a status secret key from bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
+        let sk = Fr::deserialize_compressed(bytes)
+            .map_err(|e| ZkError::CryptoError(format!("status key deserialization failed: {e}")))?;
+        Ok(Self { sk })
+    }
+
+    /// Expose the raw scalar for internal use by the signing algorithm.
+    pub(crate) fn inner(&self) -> &Fr {
+        &self.sk
+    }
+}
+
+// ============================================================================
+// Status Public Key (Schnorr on BLS12-381 G1)
+// ============================================================================
+
+/// The Authority's public key for verifying status object signatures.
+///
+/// This is `pk = sk · G1` where `G1` is the standard BLS12-381 G1 generator.
+/// Distributed alongside the credential public key to all Verifiers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusPublicKey {
+    /// The public key point: `pk = sk · G1_generator`.
+    #[serde(
+        serialize_with = "serialize_g1",
+        deserialize_with = "deserialize_g1"
+    )]
+    pub pk: G1Affine,
+}
+
+impl StatusPublicKey {
+    /// Serialize to bytes for embedding in Verifier apps.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ZkError> {
+        let mut buf = Vec::new();
+        self.pk
+            .serialize_compressed(&mut buf)
+            .map_err(|e| ZkError::CryptoError(format!("status pk serialization failed: {e}")))?;
+        Ok(buf)
+    }
+
+    /// Deserialize from bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
+        let pk = G1Affine::deserialize_compressed(bytes)
+            .map_err(|e| ZkError::CryptoError(format!("status pk deserialization failed: {e}")))?;
+        Ok(Self { pk })
+    }
+}
+
+// ============================================================================
+// Authority Key Set (bundles both keypairs)
+// ============================================================================
+
+/// The complete Authority key material — both credential-signing and
+/// status-signing keypairs.
+///
+/// Generated once during Authority setup. The secret keys are stored in
+/// separate HSMs (or at minimum, separate key slots). The public keys
+/// are distributed to all Verifier applications.
+pub struct AuthorityKeySet {
+    /// BBS+ keypair for credential issuance (FR-1).
+    pub credential_sk: CredentialSecretKey,
+    pub credential_pk: CredentialPublicKey,
+
+    /// Schnorr keypair for status object signing (FR-1b, FR-9).
+    pub status_sk: StatusSecretKey,
+    pub status_pk: StatusPublicKey,
+}
+
+// ============================================================================
 // Key generation
 // ============================================================================
 
-/// Generate a BBS+ keypair for the given number of attribute slots.
+/// Generate the complete Authority key set (credential + status keypairs).
+///
+/// # Parameters
+/// - `attribute_count`: the number of fields in the credential schema.
+/// - `rng`: a CSPRNG.
+///
+/// # Returns
+/// An `AuthorityKeySet` containing both keypairs.
+pub fn authority_keygen<R: RngCore + CryptoRng>(
+    attribute_count: usize,
+    rng: &mut R,
+) -> Result<AuthorityKeySet, ZkError> {
+    let (credential_sk, credential_pk) = credential_keygen(attribute_count, rng)?;
+    let (status_sk, status_pk) = status_keygen(rng);
+
+    Ok(AuthorityKeySet {
+        credential_sk,
+        credential_pk,
+        status_sk,
+        status_pk,
+    })
+}
+
+/// Generate a BBS+ keypair for credential issuance.
 ///
 /// # Parameters
 /// - `attribute_count`: the number of fields in the credential schema (e.g. 5
@@ -209,8 +374,8 @@ impl PublicKey {
 /// - `rng`: a CSPRNG.
 ///
 /// # Returns
-/// A `(SecretKey, PublicKey)` pair. The `SecretKey` must be stored securely;
-/// the `PublicKey` is safe to distribute widely.
+/// A `(CredentialSecretKey, CredentialPublicKey)` pair. The secret key must be
+/// stored securely; the public key is safe to distribute widely.
 ///
 /// # Internals
 ///
@@ -237,15 +402,15 @@ impl PublicKey {
 ///   One generator per attribute slot. The discrete log between any two
 ///   generators is unknown, which is required for the selective disclosure
 ///   security proof to hold.
-pub fn keygen<R: RngCore + CryptoRng>(
+pub fn credential_keygen<R: RngCore + CryptoRng>(
     attribute_count: usize,
     rng: &mut R,
-) -> Result<(SecretKey, PublicKey), ZkError> {
+) -> Result<(CredentialSecretKey, CredentialPublicKey), ZkError> {
     if attribute_count == 0 {
         return Err(ZkError::CryptoError("attribute_count must be > 0".into()));
     }
 
-    let sk = SecretKey::random(rng);
+    let sk = CredentialSecretKey::random(rng);
 
     // w = sk · G2
     let g2 = G2Affine::generator();
@@ -267,7 +432,7 @@ pub fn keygen<R: RngCore + CryptoRng>(
         h.push(hash_to_g1(&dst)?);
     }
 
-    let pk = PublicKey {
+    let pk = CredentialPublicKey {
         w,
         p1,
         h_0,
@@ -276,6 +441,19 @@ pub fn keygen<R: RngCore + CryptoRng>(
     };
 
     Ok((sk, pk))
+}
+
+/// Generate a Schnorr keypair for status object signing.
+///
+/// # Returns
+/// A `(StatusSecretKey, StatusPublicKey)` pair.
+pub fn status_keygen<R: RngCore + CryptoRng>(
+    rng: &mut R,
+) -> (StatusSecretKey, StatusPublicKey) {
+    let sk = StatusSecretKey::random(rng);
+    let g1 = G1Affine::generator();
+    let pk = (G1Projective::from(g1) * sk.inner()).into_affine();
+    (sk, StatusPublicKey { pk })
 }
 
 // ============================================================================

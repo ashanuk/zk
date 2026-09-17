@@ -1,4 +1,3 @@
-use chrono::{Duration, Utc};
 use rand::thread_rng;
 use cbor4ii::serde::{from_slice, to_vec};
 
@@ -7,7 +6,7 @@ use zk_core::{
 };
 use zk_authority::{
     issuance::issue,
-    keys::keygen,
+    keys::credential_keygen,
 };
 use zk_prover::packet::assemble_proof_packet;
 use zk_prover::AssembledPacket;
@@ -33,7 +32,7 @@ fn test_end_to_end_lifecycle() {
         ],
     };
 
-    let (sk, pk) = keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
 
     // =========================================================================
     // 2. Issuance (Authority -> User)
@@ -75,11 +74,19 @@ fn test_end_to_end_lifecycle() {
             field: "dob".into(),
             op: PredicateOp::AgeAtLeast,
             threshold: 21,
+            expected_text: None,
         },
         Predicate {
             field: "income".into(),
             op: PredicateOp::IntegerAtLeast,
             threshold: 50_000,
+            expected_text: None,
+        },
+        Predicate {
+            field: "name".into(),
+            op: PredicateOp::TextEquals,
+            threshold: 0,
+            expected_text: Some("Alice Smith".into()),
         },
     ];
 
@@ -119,12 +126,13 @@ fn test_end_to_end_lifecycle() {
     nonce_store.consume(&received_packet.nonce).expect("Nonce rejected");
 
     // Then, Verifier verifies the cryptographic proofs.
-    let verification_results = verify_assembled_packet(&pk, &received_packet, &params)
-        .expect("Verification failed");
+    let verify_results = verify_assembled_packet(&pk, &received_packet, &params)
+        .expect("Verification must succeed");
 
-    assert_eq!(verification_results.len(), 2, "Expected 2 predicate results");
-    assert!(verification_results[0], "Age predicate failed");
-    assert!(verification_results[1], "Income predicate failed");
+    assert_eq!(verify_results.len(), 3);
+    assert!(verify_results[0], "DOB predicate should pass");
+    assert!(verify_results[1], "Income predicate should pass");
+    assert!(verify_results[2], "Name predicate should pass");
 
     // =========================================================================
     // 7. Replay Prevention Check

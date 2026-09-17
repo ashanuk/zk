@@ -134,12 +134,25 @@ impl Credential {
 
 /// A single predicate that the Verifier requests the Prover to prove.
 ///
-/// Currently, only range predicates (numeric threshold checks) are supported.
+/// Supports both range predicates (numeric threshold checks) and text
+/// equality predicates (hash-based comparison).
+///
+/// # Range predicates (AgeAtLeast, IntegerAtLeast)
+///
 /// The Verifier specifies the field by name (looked up against the schema),
 /// the comparison operator, and the threshold value.
 ///
 /// Example: `{ field: "dob", op: AgeAtLeast, threshold: 18 }`
 /// This instructs the Prover to prove "age derived from DOB ≥ 18".
+///
+/// # Text equality predicates (TextEquals)
+///
+/// The Verifier specifies the field and the expected text value. The Prover
+/// reveals the hashed scalar of that single attribute via BBS+ selective
+/// disclosure. The Verifier independently hashes the expected text and
+/// compares. No range proof or linking proof is needed.
+///
+/// Example: `{ field: "citizenship", op: TextEquals, expected_text: Some("LK") }`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Predicate {
     /// The name of the credential field to prove the predicate over.
@@ -149,11 +162,22 @@ pub struct Predicate {
     /// The predicate operation.
     pub op: PredicateOp,
 
-    /// The threshold value for the predicate.
+    /// The threshold value for range predicates.
     ///
     /// For `AgeAtLeast`: age in years (e.g. 18).
     /// For `IntegerAtLeast`: a raw integer threshold (e.g. 50000 for income).
+    /// For `TextEquals`: ignored (use `expected_text` instead).
     pub threshold: u64,
+
+    /// The expected text value for `TextEquals` predicates.
+    ///
+    /// The Prover hashes this to a scalar (`SHA-256 → Fr mod q`) and compares
+    /// it against the credential's attribute scalar. If they match, the Prover
+    /// reveals that scalar via BBS+ selective disclosure.
+    ///
+    /// Must be `Some(...)` when `op == TextEquals`; ignored for range predicates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_text: Option<String>,
 }
 
 /// The set of supported predicate operations.
@@ -170,6 +194,15 @@ pub enum PredicateOp {
     ///
     /// Used for income checks, score thresholds, etc.
     IntegerAtLeast,
+
+    /// Proves: text_attribute == expected_text (by hash comparison).
+    ///
+    /// Both text values are hashed to BLS12-381 scalars via SHA-256 → Fr.
+    /// The Prover selectively discloses the hashed scalar for this one
+    /// attribute. The Verifier hashes the expected text independently and
+    /// compares. The zero-knowledge property comes from BBS+ hiding all
+    /// *other* attributes.
+    TextEquals,
 }
 
 // ============================================================================
@@ -337,6 +370,7 @@ mod tests {
                 field: "dob".into(),
                 op: PredicateOp::AgeAtLeast,
                 threshold: 18,
+                expected_text: None,
             }],
             nonce: [0xABu8; 32],
             credential_id: "CRED-001".into(),
@@ -368,6 +402,7 @@ mod tests {
                 field: "dob".into(),
                 op: PredicateOp::AgeAtLeast,
                 threshold: 18,
+                expected_text: None,
             }],
             nonce: [0xCDu8; 32],
             generated_at: Utc::now(),

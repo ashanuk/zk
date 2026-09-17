@@ -38,7 +38,7 @@ use chrono::Utc;
 use rand_core::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
 
-use zk_authority::keys::PublicKey;
+use zk_authority::keys::CredentialPublicKey;
 use zk_core::{
     Attribute, BlindingFactor, Commitment, CommitmentParams,
     Credential, CredentialSchema, Predicate, PredicateOp, ZkError,
@@ -75,18 +75,37 @@ pub struct AssembledPacket {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// One range proof + linking proof bundle for a single predicate.
+/// Proof bundle for a single predicate.
+///
+/// For range predicates (`AgeAtLeast`, `IntegerAtLeast`):
+///   - `range_proof` and `linking_proof` are `Some(...)`.
+///   - `disclosed_scalar_bytes` is `None`.
+///
+/// For text equality predicates (`TextEquals`):
+///   - `range_proof` and `linking_proof` are `None`.
+///   - `disclosed_scalar_bytes` is `Some(...)` — the BBS+ attribute scalar
+///     revealed via selective disclosure.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PredicateProofBundle {
     /// Which predicate this bundle proves.
     pub predicate: Predicate,
 
-    /// The range proof for this predicate's attribute.
-    pub range_proof: RangeProof,
+    /// The range proof for this predicate's attribute (range predicates only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_proof: Option<RangeProof>,
 
     /// The linking proof connecting the range proof's Pedersen commitment to
-    /// the BBS+ attribute at `linking_proof.attr_index`.
-    pub linking_proof: LinkingProof,
+    /// the BBS+ attribute at `linking_proof.attr_index` (range predicates only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linking_proof: Option<LinkingProof>,
+
+    /// The disclosed BBS+ attribute scalar (TextEquals predicates only).
+    ///
+    /// This is the SHA-256 hash of the text attribute, serialized as a
+    /// BLS12-381 `Fr` scalar. The Verifier hashes the expected text
+    /// independently and compares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclosed_scalar_bytes: Option<Vec<u8>>,
 }
 
 // ============================================================================
@@ -117,7 +136,7 @@ pub struct PredicateProofBundle {
 ///   attribute type doesn't support range proofs.
 /// - `CredentialExpired` — the credential has expired.
 pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
-    pk: &PublicKey,
+    pk: &CredentialPublicKey,
     credential: &Credential,
     schema: &CredentialSchema,
     predicates: &[Predicate],
@@ -182,7 +201,7 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
 /// is established by the proof structure and the schema, not by an additional
 /// cryptographic proof — in this architecture they are proven independently.
 fn prove_predicate<R: RngCore + CryptoRng>(
-    _pk: &PublicKey,
+    _pk: &CredentialPublicKey,
     credential: &Credential,
     schema: &CredentialSchema,
     predicate: &Predicate,
@@ -203,70 +222,102 @@ fn prove_predicate<R: RngCore + CryptoRng>(
             ))
         })?;
 
-    // Confirm the schema marks this field as range-provable.
-    if !schema.fields[attr_index].range_provable {
-        return Err(ZkError::CryptoError(format!(
-            "field '{}' is not marked range_provable in schema",
-            predicate.field
-        )));
-    }
-
     let attr = &credential.attributes[attr_index];
 
-    // ----- Compute the numeric value for the range proof -----
-    let (value_u64, lower_bound, _cutoff_days) = compute_range_value(attr, predicate)?;
+    // ----- Route by predicate type -----
+    match predicate.op {
+        PredicateOp::TextEquals => {
+            // TextEquals: disclose the hashed attribute scalar for the Verifier
+            // to compare against hash(expected_text). No range proof needed.
+            use ark_serialize::CanonicalSerialize;
 
-    // ----- Blinding Factor Synchronization -----
-    // To cryptographically bind the RangeProof to the LinkingProof, they MUST
-    // share a deterministic relationship in their blinding factors.
-    // Otherwise the Verifier cannot verify C_range is derived from C_link.
-    let shared_blinding = BlindingFactor::random(rng);
+            let expected_text = predicate.expected_text.as_ref().ok_or_else(|| {
+                ZkError::CryptoError("TextEquals predicate requires expected_text".into())
+            })?;
 
-    // ----- Commitment for the range proof: commits to value_u64 -----
-    use ark_bls12_381::Fr;
-    let value_scalar = Fr::from(value_u64);
-    
-    // For AgeAtLeast: C_range = (cutoff - dob)*G + r*H. We use r = shared_blinding.
-    // For IntegerAtLeast: C_range = attr*G + r*H. We use r = shared_blinding.
-    let range_commitment = Commitment::commit(params, &value_scalar, &shared_blinding);
+            // Hash both the credential's attribute and the expected text to scalars
+            let attr_scalar = attr.to_scalar("attr")?;
+            let expected_scalar = Attribute::Text(expected_text.clone()).to_scalar("expected")?;
 
-    // ----- Range proof: proves value_u64 >= lower_bound -----
-    let n_bits = required_bits(value_u64.saturating_sub(lower_bound).max(1));
-    let range_proof = prove_range(
-        params,
-        value_u64,
-        &shared_blinding,
-        &range_commitment,
-        lower_bound,
-        n_bits,
-        nonce,
-        rng,
-    )?;
+            // The Prover checks locally: does my credential's attribute match?
+            // If not, we fail here rather than sending a proof that will fail verification.
+            if attr_scalar != expected_scalar {
+                return Err(ZkError::CryptoError(format!(
+                    "TextEquals predicate is false: credential's '{}' does not match expected text",
+                    predicate.field
+                )));
+            }
 
-    // ----- Commitment for linking: commits to the raw BBS+ attribute scalar -----
-    let attr_scalar = attr.to_scalar("attr")?;
-    
-    // For AgeAtLeast: C_link = dob*G - r*H. (so C_range + C_link = cutoff*G)
-    // For IntegerAtLeast: C_link = attr*G + r*H. (so C_range = C_link)
-    let link_blinding = match predicate.op {
-        PredicateOp::AgeAtLeast => shared_blinding.negate(),
-        PredicateOp::IntegerAtLeast => shared_blinding.clone(),
-    };
-    
-    let link_commitment = Commitment::commit(params, &attr_scalar, &link_blinding);
+            // Serialize the disclosed scalar for the Verifier
+            let mut scalar_bytes = Vec::new();
+            attr_scalar.serialize_compressed(&mut scalar_bytes)
+                .map_err(|e| ZkError::CryptoError(format!("scalar serialization failed: {e}")))?;
 
-    let linking_proof = generate_linking_proof(
-        bbs_proof, &link_commitment, &link_blinding, &attr_scalar, attr_index, params, rng,
-    )?;
+            Ok(PredicateProofBundle {
+                predicate: predicate.clone(),
+                range_proof: None,
+                linking_proof: None,
+                disclosed_scalar_bytes: Some(scalar_bytes),
+            })
+        }
+        PredicateOp::AgeAtLeast | PredicateOp::IntegerAtLeast => {
+            // Range predicates: generate range proof + linking proof
 
-    // Both `range_blinding` and `link_blinding` are dropped here —
-    // ZeroizeOnDrop clears them from RAM.
+            // Confirm the schema marks this field as range-provable.
+            if !schema.fields[attr_index].range_provable {
+                return Err(ZkError::CryptoError(format!(
+                    "field '{}' is not marked range_provable in schema",
+                    predicate.field
+                )));
+            }
 
-    Ok(PredicateProofBundle {
-        predicate: predicate.clone(),
-        range_proof,
-        linking_proof,
-    })
+            // ----- Compute the numeric value for the range proof -----
+            let (value_u64, lower_bound, _cutoff_days) = compute_range_value(attr, predicate)?;
+
+            // ----- Blinding Factor Synchronization -----
+            let shared_blinding = BlindingFactor::random(rng);
+
+            // ----- Commitment for the range proof: commits to value_u64 -----
+            use ark_bls12_381::Fr;
+            let value_scalar = Fr::from(value_u64);
+            let range_commitment = Commitment::commit(params, &value_scalar, &shared_blinding);
+
+            // ----- Range proof: proves value_u64 >= lower_bound -----
+            let n_bits = required_bits(value_u64.saturating_sub(lower_bound).max(1));
+            let range_proof = prove_range(
+                params,
+                value_u64,
+                &shared_blinding,
+                &range_commitment,
+                lower_bound,
+                n_bits,
+                nonce,
+                rng,
+            )?;
+
+            // ----- Commitment for linking: commits to the raw BBS+ attribute scalar -----
+            let attr_scalar = attr.to_scalar("attr")?;
+
+            let link_blinding = match predicate.op {
+                PredicateOp::AgeAtLeast => shared_blinding.negate(),
+                PredicateOp::IntegerAtLeast => shared_blinding.clone(),
+                PredicateOp::TextEquals => unreachable!(), // handled above
+            };
+
+            let link_commitment = Commitment::commit(params, &attr_scalar, &link_blinding);
+
+            let linking_proof = generate_linking_proof(
+                bbs_proof, &link_commitment, &link_blinding, &attr_scalar, attr_index, params, rng,
+            )?;
+
+            Ok(PredicateProofBundle {
+                predicate: predicate.clone(),
+                range_proof: Some(range_proof),
+                linking_proof: Some(linking_proof),
+                disclosed_scalar_bytes: None,
+            })
+        }
+    }
 }
 
 
@@ -343,6 +394,10 @@ fn compute_range_value(attr: &Attribute, predicate: &Predicate) -> Result<(u64, 
             };
             Ok((v, predicate.threshold, None))
         }
+        PredicateOp::TextEquals => {
+            // TextEquals does not use range proofs — this should never be called.
+            Err(ZkError::CryptoError("TextEquals does not use range proofs".into()))
+        }
     }
 }
 
@@ -373,11 +428,11 @@ fn required_bits(value: u64) -> usize {
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{issue, keygen};
+    use zk_authority::{issue, credential_keygen};
     use zk_core::{AttributeFieldMeta, CredentialSchema};
 
     fn setup() -> (
-        PublicKey,
+        CredentialPublicKey,
         Credential,
         CredentialSchema,
         CommitmentParams,
@@ -396,7 +451,7 @@ mod tests {
                 AttributeFieldMeta { name: "name".into(), range_provable: false },
             ],
         };
-        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen");
+        let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
         let cred = issue(&sk, &pk, &schema, attrs, "ID-001", 5, &mut rng).expect("issue");
         let params = CommitmentParams::default();
         let nonce = [77u8; 32];
@@ -414,6 +469,7 @@ mod tests {
             field: "dob".into(),
             op: PredicateOp::AgeAtLeast,
             threshold: 18,
+            expected_text: None,
         };
 
         let result = assemble_proof_packet(
@@ -435,6 +491,7 @@ mod tests {
             field: "dob".into(),
             op: PredicateOp::AgeAtLeast,
             threshold: 18,
+            expected_text: None,
         };
 
         let result = assemble_proof_packet(
@@ -456,6 +513,7 @@ mod tests {
             field: "nic".into(),
             op: PredicateOp::IntegerAtLeast,
             threshold: 0,
+            expected_text: None,
         };
 
         let result = assemble_proof_packet(
@@ -473,6 +531,7 @@ mod tests {
             field: "blood_type".into(), // Not in schema
             op: PredicateOp::IntegerAtLeast,
             threshold: 0,
+            expected_text: None,
         };
 
         let result = assemble_proof_packet(
@@ -502,7 +561,7 @@ mod tests {
                 AttributeFieldMeta { name: "income".into(), range_provable: true },
             ],
         };
-        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen");
+        let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
         let cred = issue(&sk, &pk, &schema, attrs, "ID-001", 5, &mut rng).expect("issue");
         let params = CommitmentParams::default();
         let nonce = [77u8; 32];
@@ -513,11 +572,13 @@ mod tests {
                 field: "dob".into(),
                 op: PredicateOp::AgeAtLeast,
                 threshold: 18,
+                expected_text: None,
             },
             Predicate {
                 field: "income".into(),
                 op: PredicateOp::IntegerAtLeast,
                 threshold: 50000,
+                expected_text: None,
             },
         ];
 

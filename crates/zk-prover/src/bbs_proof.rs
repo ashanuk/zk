@@ -93,7 +93,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use zk_authority::keys::PublicKey;
+use zk_authority::keys::CredentialPublicKey;
 use zk_core::{Credential, ZkError};
 
 // ============================================================================
@@ -244,7 +244,7 @@ pub struct BbsProof {
 ///
 /// No raw attribute value is present anywhere in the returned struct.
 pub fn generate_bbs_proof<R: RngCore + CryptoRng>(
-    pk: &PublicKey,
+    pk: &CredentialPublicKey,
     credential: &Credential,
     nonce: &[u8; 32],
     rng: &mut R,
@@ -432,7 +432,7 @@ pub fn generate_bbs_proof<R: RngCore + CryptoRng>(
 /// This MSM is the same computation the Authority ran during signing. The Prover
 /// must reproduce it exactly using the stored `s` from the signature and the
 /// same `m[i]` scalars from the credential's attributes.
-fn recompute_b(pk: &PublicKey, s: &Fr, messages: &[Fr]) -> Result<G1Projective, ZkError> {
+fn recompute_b(pk: &CredentialPublicKey, s: &Fr, messages: &[Fr]) -> Result<G1Projective, ZkError> {
     let mut scalars: Vec<Fr> = Vec::with_capacity(2 + messages.len());
     let mut points: Vec<G1Affine> = Vec::with_capacity(2 + messages.len());
 
@@ -578,10 +578,10 @@ mod fr_vec_serde {
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{issue, keygen};
+    use zk_authority::{issue, credential_keygen};
     use zk_core::{Attribute, AttributeFieldMeta, CredentialSchema};
 
-    fn setup() -> (PublicKey, Credential) {
+    fn setup() -> (CredentialPublicKey, Credential) {
         let mut rng = thread_rng();
         let attrs = vec![
             Attribute::Date("1998-05-15".into()),
@@ -595,7 +595,7 @@ mod tests {
                 AttributeFieldMeta { name: "name".into(), range_provable: false },
             ],
         };
-        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen failed");
+        let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen failed");
         let cred = issue(&sk, &pk, &schema, attrs, "TEST-001", 5, &mut rng)
             .expect("issuance failed");
         (pk, cred)

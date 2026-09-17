@@ -76,7 +76,7 @@ use ark_ff::{One, PrimeField};
 use ark_serialize::CanonicalSerialize;
 use sha2::{Digest, Sha256};
 
-use zk_authority::keys::PublicKey;
+use zk_authority::keys::CredentialPublicKey;
 use zk_core::ZkError;
 use zk_prover::BbsProof;
 
@@ -107,7 +107,7 @@ use zk_prover::BbsProof;
 /// check from the stateless cryptographic verification allows unit-testing each
 /// independently and makes the data flow explicit in the caller.
 pub fn verify_bbs_proof(
-    pk: &PublicKey,
+    pk: &CredentialPublicKey,
     proof: &BbsProof,
     nonce: &[u8; 32],
 ) -> Result<(), ZkError> {
@@ -306,11 +306,11 @@ fn compute_fiat_shamir_challenge(
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{issue, keygen};
+    use zk_authority::{issue, credential_keygen};
     use zk_core::{Attribute, AttributeFieldMeta, CredentialSchema};
     use zk_prover::generate_bbs_proof;
 
-    fn full_setup() -> (PublicKey, zk_core::Credential, [u8; 32]) {
+    fn full_setup() -> (CredentialPublicKey, zk_core::Credential, [u8; 32]) {
         let mut rng = thread_rng();
         let attrs = vec![
             Attribute::Date("1998-05-15".into()),
@@ -324,7 +324,7 @@ mod tests {
                 AttributeFieldMeta { name: "name".into(), range_provable: false },
             ],
         };
-        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen");
+        let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
         let cred = issue(&sk, &pk, &schema, attrs, "TEST-001", 5, &mut rng).expect("issue");
         let nonce = [42u8; 32];
         (pk, cred, nonce)
@@ -410,7 +410,7 @@ mod tests {
         let proof = generate_bbs_proof(&pk_a, &cred, &nonce, &mut rng).unwrap();
 
         // Generate a completely different keypair for the same attribute count.
-        let (_, pk_b) = keygen(cred.attributes.len(), &mut rng).unwrap();
+        let (_, pk_b) = credential_keygen(cred.attributes.len(), &mut rng).unwrap();
 
         let result = verify_bbs_proof(&pk_b, &proof, &nonce);
         assert!(

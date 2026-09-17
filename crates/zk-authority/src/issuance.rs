@@ -59,7 +59,7 @@ use zeroize::Zeroize;
 
 use zk_core::{Attribute, Credential, CredentialSchema, ZkError};
 
-use crate::keys::{PublicKey, SecretKey};
+use crate::keys::{CredentialPublicKey, CredentialSecretKey};
 
 // ============================================================================
 // BBS+ Signature (internal representation)
@@ -129,8 +129,8 @@ impl BbsSignature {
 /// - `EncodingError`: an attribute value cannot be encoded as a BLS12-381 scalar.
 /// - `CryptoError`: a cryptographic operation failed (rare; see module docs).
 pub fn issue<R: RngCore + CryptoRng>(
-    sk: &SecretKey,
-    pk: &PublicKey,
+    sk: &CredentialSecretKey,
+    pk: &CredentialPublicKey,
     _schema: &CredentialSchema,
     attributes: Vec<Attribute>,
     holder_id: &str,
@@ -237,8 +237,8 @@ pub fn issue<R: RngCore + CryptoRng>(
 /// 5. return (A, e, s)
 /// ```
 fn bbs_sign<R: RngCore + CryptoRng>(
-    sk: &SecretKey,
-    pk: &PublicKey,
+    sk: &CredentialSecretKey,
+    pk: &CredentialPublicKey,
     messages: &[Fr],
     rng: &mut R,
 ) -> Result<BbsSignature, ZkError> {
@@ -360,7 +360,7 @@ fn schema_field_name_as_static(i: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::keygen;
+    use crate::keys::credential_keygen;
     use rand::thread_rng;
     use zk_core::{AttributeFieldMeta, CredentialSchema};
 
@@ -387,7 +387,7 @@ mod tests {
         let (schema, attrs) = test_schema_and_attrs();
         let attribute_count = attrs.len();
 
-        let (sk, pk) = keygen(attribute_count, &mut rng)
+        let (sk, pk) = credential_keygen(attribute_count, &mut rng)
             .expect("keygen must succeed");
 
         let credential = issue(&sk, &pk, &schema, attrs, "TEST-NIC-001", 5, &mut rng)
@@ -415,7 +415,7 @@ mod tests {
         let (schema, _) = test_schema_and_attrs();
 
         // Keygen for 5 attributes but we issue with 3
-        let (sk, pk) = keygen(5, &mut rng).expect("keygen must succeed");
+        let (sk, pk) = credential_keygen(5, &mut rng).expect("keygen must succeed");
 
         let attrs = vec![
             Attribute::Date("1998-05-15".into()),
@@ -437,7 +437,7 @@ mod tests {
         // a Verifier could correlate two proofs from the same credential.
         let mut rng = thread_rng();
         let (schema, attrs) = test_schema_and_attrs();
-        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen must succeed");
+        let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen must succeed");
 
         let cred_1 = issue(&sk, &pk, &schema, attrs.clone(), "ID-001", 5, &mut rng)
             .expect("first issuance must succeed");
@@ -458,7 +458,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
         let (schema, attrs) = test_schema_and_attrs();
         
-        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen must succeed");
+        let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen must succeed");
         
         let credential = issue(&sk, &pk, &schema, attrs, "KAT-ID", 5, &mut rng)
             .expect("issuance must succeed");
@@ -490,7 +490,7 @@ mod tests {
             Attribute::Integer(1694300000), // timestamp
         ];
         
-        let (sk, pk) = keygen(2, &mut rng).expect("keygen must succeed");
+        let (sk, pk) = credential_keygen(2, &mut rng).expect("keygen must succeed");
         let status_object = issue(&sk, &pk, &schema, attrs, "STATUS-001", 1, &mut rng)
             .expect("issuance of dynamic status object must succeed");
             
@@ -501,7 +501,7 @@ mod tests {
     fn keygen_with_zero_attributes_fails_gracefully() {
         let mut rng = thread_rng();
         // The implementation should reject 0 attributes
-        let res = keygen(0, &mut rng);
+        let res = credential_keygen(0, &mut rng);
         assert!(res.is_err(), "keygen with 0 attributes should fail");
     }
 
@@ -513,7 +513,7 @@ mod tests {
         };
         let attrs = vec![Attribute::Text("".into())];
         
-        let (sk, pk) = keygen(1, &mut rng).expect("keygen must succeed");
+        let (sk, pk) = credential_keygen(1, &mut rng).expect("keygen must succeed");
         let cred = issue(&sk, &pk, &schema, attrs, "EMPTY-001", 5, &mut rng);
         assert!(cred.is_ok(), "empty strings must encode securely without panicking");
     }
@@ -552,7 +552,7 @@ mod tests {
             }
             
             let schema = CredentialSchema { fields };
-            let (sk, pk) = keygen(attrs.len(), &mut rng).unwrap();
+            let (sk, pk) = credential_keygen(attrs.len(), &mut rng).unwrap();
             
             let result = issue(&sk, &pk, &schema, attrs, "PROP-001", 5, &mut rng);
             

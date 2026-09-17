@@ -287,12 +287,12 @@ mod tests {
     use super::*;
 
     use rand::thread_rng;
-    use zk_authority::{issue, keygen};
+    use zk_authority::{issue, credential_keygen};
     use zk_core::{Attribute, AttributeFieldMeta, BlindingFactor, Commitment, CommitmentParams, CredentialSchema};
     use crate::bbs_proof::generate_bbs_proof;
 
     fn full_setup() -> (
-        zk_authority::PublicKey,
+        zk_authority::CredentialPublicKey,
         zk_core::Credential,
         CommitmentParams,
         [u8; 32],
@@ -310,7 +310,7 @@ mod tests {
                 AttributeFieldMeta { name: "name".into(), range_provable: false },
             ],
         };
-        let (sk, pk) = keygen(attrs.len(), &mut rng).expect("keygen");
+        let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
         let cred = issue(&sk, &pk, &schema, attrs, "ID-001", 5, &mut rng).expect("issue");
         let params = CommitmentParams::default();
         let nonce = [55u8; 32];
