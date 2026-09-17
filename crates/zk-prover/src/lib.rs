@@ -10,13 +10,15 @@
 //! - **FR-9** — Full ProofPacket assembly with value-linking proof.
 
 pub mod bbs_proof;
+pub mod device;
 pub mod link;
 pub mod packet;
 pub mod range_proof;
 
 pub use bbs_proof::{generate_bbs_proof, BbsProof};
+pub use device::{DeviceProof, DeviceSecretKey};
 pub use link::{generate_linking_proof, verify_linking_proof, LinkingProof};
-pub use packet::{assemble_proof_packet, AssembledPacket, PredicateProofBundle};
+pub use packet::{assemble_proof_packet, assemble_proof_packet_with_device, AssembledPacket, PredicateProofBundle};
 pub use range_proof::{
     prove_range, verify_range_proof, BitCommitmentProof, RangeProof, RangeProofInput,
 };

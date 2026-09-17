@@ -169,6 +169,11 @@ impl Default for CommitmentParams {
 pub struct BlindingFactor(pub(crate) Fr);
 
 impl BlindingFactor {
+    /// Construct the zero blinding used when linking a public device-key hash.
+    pub fn zero() -> Self {
+        Self(Fr::from(0u64))
+    }
+
     /// Generate a fresh random blinding factor from a cryptographically
     /// secure random number generator.
     ///

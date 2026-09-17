@@ -29,7 +29,7 @@ Three-party model:
 - Verifier MUST NEVER receive raw attribute values — only predicate results (true/false)
 - No trusted setup ceremonies (this ruled out zk-SNARKs)
 - Must work offline via QR-based exchange for static attributes (FR-7a)
-- Credentials bound to device via hardware-backed keystore (Android Keystore / iOS Secure Enclave)
+- Credentials contain an appended Authority-signed device public-key attribute; the corresponding private key stays in hardware-backed storage (Android Keystore / iOS Secure Enclave), and proofs include a nonce-bound Schnorr proof of possession.
 - Every proof must incorporate a fresh verifier-issued nonce (FR-3, FR-6)
 
 ## Open Design Items

@@ -26,11 +26,12 @@ Three-party model: **Prover** (holds credentials, generates ZK proofs), **Verifi
 - The Verifier must NEVER receive raw attribute values — only predicate results
 - No trusted setup ceremonies
 - Must work offline via QR-based exchange for static attributes
-- Credentials bound to device via hardware-backed keystore
+- Credentials contain an appended Authority-signed device public-key attribute; the private key remains in hardware-backed storage and every proof includes a nonce-bound Schnorr proof of possession.
 - Every proof must incorporate a fresh verifier-issued nonce
 - Reference SRS requirements by ID (e.g. FR-1, FR-7a) in comments
 - Use local virtual environments for Python packages
 - All security-sensitive code must trace back to a documented requirement
+- Device proof verification must use the device public key signed into the credential; a free-floating packet key is not sufficient.
 
 ## ⚠️ Architecture Change Guard
 

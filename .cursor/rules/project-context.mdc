@@ -34,7 +34,7 @@ Before implementing features or making architectural decisions, read:
 - Verifier MUST NEVER receive raw attribute values — only predicate results
 - No trusted setup ceremonies
 - Must work offline via QR-based exchange for static attributes (FR-7a)
-- Credentials bound to device via hardware-backed keystore
+- Credentials contain an appended Authority-signed device public-key attribute; the private key remains in hardware-backed storage and each proof includes a nonce-bound Schnorr proof of possession.
 - Every proof incorporates a fresh verifier-issued nonce
 - Use local virtual environments for Python packages
 
