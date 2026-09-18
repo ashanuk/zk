@@ -17,4 +17,6 @@ pub mod range_proof;
 pub use bbs_proof::{generate_bbs_proof, BbsProof};
 pub use link::{generate_linking_proof, verify_linking_proof, LinkingProof};
 pub use packet::{assemble_proof_packet, AssembledPacket, PredicateProofBundle};
-pub use range_proof::{prove_range, verify_range_proof, BitCommitmentProof, RangeProof, RangeProofInput};
+pub use range_proof::{
+    prove_range, verify_range_proof, BitCommitmentProof, RangeProof, RangeProofInput,
+};
