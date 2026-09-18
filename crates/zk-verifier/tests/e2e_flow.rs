@@ -2,11 +2,13 @@ use rand::thread_rng;
 use cbor4ii::serde::{from_slice, to_vec};
 
 use zk_core::{
-    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp, ZkError
+    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
+    StatusCheckOutcome, ZkError, DEFAULT_STATUS_MAX_AGE_SECS,
 };
 use zk_authority::{
     issuance::issue,
-    keys::credential_keygen,
+    keys::{credential_keygen, status_keygen},
+    status::sign_status,
 };
 use zk_prover::packet::assemble_proof_packet;
 use zk_prover::AssembledPacket;
@@ -33,6 +35,7 @@ fn test_end_to_end_lifecycle() {
     };
 
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
+    let (status_sk, status_pk) = status_keygen(&mut rng);
 
     // =========================================================================
     // 2. Issuance (Authority -> User)
@@ -58,6 +61,14 @@ fn test_end_to_end_lifecycle() {
         &mut rng,
     )
     .expect("Credential issuance failed");
+
+    // =========================================================================
+    // 2b. Dynamic Status Sync (Authority -> User, FR-1b/FR-9)
+    // =========================================================================
+    // The Authority signs a status object saying this credential is not
+    // revoked. The Prover opportunistically fetches and caches it.
+    let status = sign_status(&status_sk, credential_id, false, &mut rng)
+        .expect("Status signing failed");
 
     // =========================================================================
     // 3. Challenge Generation (Verifier)
@@ -97,6 +108,7 @@ fn test_end_to_end_lifecycle() {
         &predicates,
         &nonce,
         &params,
+        Some(&status),
         &mut rng,
     )
     .expect("Proof assembly failed");
@@ -125,14 +137,24 @@ fn test_end_to_end_lifecycle() {
     // First, Verifier checks and consumes the nonce to prevent replay.
     nonce_store.consume(&received_packet.nonce).expect("Nonce rejected");
 
-    // Then, Verifier verifies the cryptographic proofs.
-    let verify_results = verify_assembled_packet(&pk, &received_packet, &params)
-        .expect("Verification must succeed");
+    // Then, Verifier verifies the cryptographic proofs and the dynamic status.
+    let outcome = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &received_packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    )
+    .expect("Verification must succeed");
 
-    assert_eq!(verify_results.len(), 3);
-    assert!(verify_results[0], "DOB predicate should pass");
-    assert!(verify_results[1], "Income predicate should pass");
-    assert!(verify_results[2], "Name predicate should pass");
+    assert_eq!(outcome.predicate_results.len(), 3);
+    assert!(outcome.predicate_results[0], "DOB predicate should pass");
+    assert!(outcome.predicate_results[1], "Income predicate should pass");
+    assert!(outcome.predicate_results[2], "Name predicate should pass");
+    assert!(
+        outcome.status == StatusCheckOutcome::Fresh,
+        "freshly-synced, non-revoked status must report Fresh"
+    );
 
     // =========================================================================
     // 7. Replay Prevention Check

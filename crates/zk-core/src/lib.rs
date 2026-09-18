@@ -34,6 +34,7 @@
 pub mod attribute;
 pub mod commitment;
 pub mod error;
+pub mod status;
 pub mod types;
 
 // Re-export the most commonly used items at the crate root for ergonomics.
@@ -41,7 +42,8 @@ pub mod types;
 pub use attribute::Attribute;
 pub use commitment::{BlindingFactor, Commitment, CommitmentParams};
 pub use error::ZkError;
+pub use status::{StatusCheckOutcome, StatusObject, DEFAULT_STATUS_MAX_AGE_SECS};
 pub use types::{
-    AttributeFieldMeta, Credential, CredentialSchema, Predicate, PredicateOp, PredicateResult,
-    ProofPacket, ProofRequest, VerificationResult,
+    AttributeFieldMeta, Credential, CredentialSchema, PacketVerificationOutcome, Predicate,
+    PredicateOp, PredicateResult, ProofPacket, ProofRequest, VerificationResult,
 };

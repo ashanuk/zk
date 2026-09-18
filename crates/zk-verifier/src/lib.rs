@@ -7,12 +7,15 @@
 //! - **FR-5** — Proof verification: BBS+ PoK, range proof, linking proof.
 //! - **FR-6** — Nonce lifecycle: single-use nonces with TTL.
 //! - **FR-8** — Result-only output: opaque `VerificationFailed` errors.
+//! - **FR-9** — Dynamic status/revocation check (`check_status`).
 
 pub mod nonce;
 pub mod packet_verify;
+pub mod status_verify;
 pub mod verify;
 
 pub use nonce::NonceStore;
 pub use packet_verify::verify_assembled_packet;
+pub use status_verify::{check_status, verify_status_signature};
 pub use verify::verify_bbs_proof;
 

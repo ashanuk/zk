@@ -6,8 +6,8 @@
 //!
 //! - **FR-1 (Credential Issuance)**: BBS+ key generation and signing of identity
 //!   attributes into a `Credential` struct.
-//! - **FR-1b/FR-9 (Status Signing)**: Schnorr key generation for signing status
-//!   objects (revocation, dynamic attributes).
+//! - **FR-1b/FR-9 (Status Signing)**: Schnorr key generation and signing of
+//!   status objects (revocation, dynamic attributes) via `sign_status`.
 //!
 //! ## Key Hierarchy
 //!
@@ -27,12 +27,16 @@
 //! ## Security boundary
 //!
 //! The `CredentialSecretKey` and `StatusSecretKey` types only exist in this crate.
-//! They never appear in `zk-prover` or `zk-verifier`. The only artefact that
-//! crosses the boundary from Authority to Prover is the `Credential` struct
-//! (which contains the serialized signature).
+//! They never appear in `zk-prover` or `zk-verifier`. Two artefacts cross the
+//! boundary from Authority to Prover: the `Credential` struct (issued once,
+//! contains the serialized BBS+ signature) and, opportunistically and
+//! repeatedly per FR-1b, the `StatusObject` produced by `sign_status`
+//! (contains the serialized Schnorr signature). Neither ever exposes the
+//! secret key material used to produce it.
 
 pub mod issuance;
 pub mod keys;
+pub mod status;
 
 pub use issuance::issue;
 pub use keys::{
@@ -40,3 +44,4 @@ pub use keys::{
     AuthorityKeySet, CredentialPublicKey, CredentialSecretKey,
     StatusPublicKey, StatusSecretKey,
 };
+pub use status::{sign_status, sign_status_at};

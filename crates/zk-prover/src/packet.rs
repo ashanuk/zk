@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use zk_authority::keys::CredentialPublicKey;
 use zk_core::{
     Attribute, BlindingFactor, Commitment, CommitmentParams,
-    Credential, CredentialSchema, Predicate, PredicateOp, ZkError,
+    Credential, CredentialSchema, Predicate, PredicateOp, StatusObject, ZkError,
 };
 
 use crate::bbs_proof::{generate_bbs_proof, BbsProof};
@@ -73,6 +73,19 @@ pub struct AssembledPacket {
 
     /// The credential expiry (for local freshness check by the Verifier).
     pub expires_at: chrono::DateTime<chrono::Utc>,
+
+    /// The Prover's cached dynamic-status object for this credential
+    /// (FR-1b), if one has ever been synced. `None` when the Prover has
+    /// never had connectivity to the Authority — offline use (FR-7a)
+    /// remains fully functional; the Verifier just can't rule out
+    /// revocation and discloses that instead of failing.
+    ///
+    /// `#[serde(default, ...)]` so bytes from a Prover that predates this
+    /// field (or omits it for any other reason) still deserialize instead of
+    /// erroring on a missing key — matches `zk_core::ProofPacket::status`'s
+    /// backward-compatibility handling for the same field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusObject>,
 }
 
 /// Proof bundle for a single predicate.
@@ -122,6 +135,10 @@ pub struct PredicateProofBundle {
 /// - `predicates`: the predicates from the `ProofRequest`.
 /// - `nonce`:      the 32-byte nonce from the `ProofRequest`.
 /// - `params`:     the Pedersen commitment parameters.
+/// - `status`:     the Prover's locally cached dynamic-status object for
+///   this credential (FR-1b, see `StatusCache`), if any has ever been
+///   synced. Pass `None` for a Prover that has never had connectivity —
+///   offline use (FR-7a) is unaffected.
 /// - `rng`:        a CSPRNG.
 ///
 /// # Returns
@@ -142,6 +159,7 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
     predicates: &[Predicate],
     nonce: &[u8; 32],
     params: &CommitmentParams,
+    status: Option<&StatusObject>,
     rng: &mut R,
 ) -> Result<AssembledPacket, ZkError> {
     // ----- Guard: credential must not be expired -----
@@ -176,6 +194,7 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
         nonce: *nonce,
         credential_id: credential.id.clone(),
         expires_at: credential.expires_at,
+        status: status.cloned(),
     })
 }
 
@@ -473,7 +492,7 @@ mod tests {
         };
 
         let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+            &pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng,
         );
         assert!(result.is_ok(), "packet assembly must succeed: {:?}", result);
     }
@@ -495,7 +514,7 @@ mod tests {
         };
 
         let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+            &pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng,
         );
         assert!(
             matches!(result, Err(ZkError::CredentialExpired)),
@@ -517,7 +536,7 @@ mod tests {
         };
 
         let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+            &pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng,
         );
         assert!(result.is_err(), "non-range-provable field must be rejected");
     }
@@ -535,7 +554,7 @@ mod tests {
         };
 
         let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+            &pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng,
         );
         assert!(
             matches!(result, Err(ZkError::CryptoError(..))),
@@ -583,7 +602,7 @@ mod tests {
         ];
 
         let packet = assemble_proof_packet(
-            &pk, &cred, &schema, &predicates, &nonce, &params, &mut rng,
+            &pk, &cred, &schema, &predicates, &nonce, &params, None, &mut rng,
         ).expect("multi-predicate assembly must succeed");
 
         // The packet must contain 2 predicate proofs (one per predicate)
@@ -598,9 +617,45 @@ mod tests {
         let (pk, cred, schema, params, nonce) = setup();
 
         let packet = assemble_proof_packet(
-            &pk, &cred, &schema, &[], &nonce, &params, &mut rng,
+            &pk, &cred, &schema, &[], &nonce, &params, None, &mut rng,
         ).expect("zero-predicate assembly must succeed");
 
         assert!(packet.predicate_proofs.is_empty(), "no predicate proofs should be generated");
+    }
+
+    #[test]
+    fn cached_status_is_attached_to_packet() {
+        use crate::status_cache::StatusCache;
+        use zk_core::StatusObject;
+
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let status = StatusObject {
+            credential_id: cred.id.clone(),
+            is_revoked: false,
+            issued_at: Utc::now(),
+            signature_bytes: vec![0u8; 80],
+        };
+        let mut cache = StatusCache::new();
+        cache.store(status.clone());
+
+        let packet = assemble_proof_packet(
+            &pk, &cred, &schema, &[], &nonce, &params, cache.get(&cred.id), &mut rng,
+        ).expect("assembly with cached status must succeed");
+
+        assert_eq!(packet.status, Some(status));
+    }
+
+    #[test]
+    fn missing_status_leaves_packet_status_none() {
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let packet = assemble_proof_packet(
+            &pk, &cred, &schema, &[], &nonce, &params, None, &mut rng,
+        ).expect("assembly without status must succeed");
+
+        assert!(packet.status.is_none(), "offline Prover must still be able to assemble a packet");
     }
 }

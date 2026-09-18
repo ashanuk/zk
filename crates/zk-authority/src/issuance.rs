@@ -477,27 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn issue_dynamic_status_object_succeeds() {
-        let mut rng = thread_rng();
-        let schema = CredentialSchema {
-            fields: vec![
-                AttributeFieldMeta { name: "is_revoked".into(), range_provable: false },
-                AttributeFieldMeta { name: "last_checked".into(), range_provable: true },
-            ],
-        };
-        let attrs = vec![
-            Attribute::Boolean(false),
-            Attribute::Integer(1694300000), // timestamp
-        ];
-        
-        let (sk, pk) = credential_keygen(2, &mut rng).expect("keygen must succeed");
-        let status_object = issue(&sk, &pk, &schema, attrs, "STATUS-001", 1, &mut rng)
-            .expect("issuance of dynamic status object must succeed");
-            
-        assert_eq!(status_object.attributes.len(), 2);
-    }
-
-    #[test]
     fn keygen_with_zero_attributes_fails_gracefully() {
         let mut rng = thread_rng();
         // The implementation should reject 0 attributes
