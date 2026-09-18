@@ -29,7 +29,6 @@ build/
 target/
 
 # Rust
-Cargo.lock
 debug/
 
 # Node
