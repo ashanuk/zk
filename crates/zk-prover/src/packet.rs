@@ -46,7 +46,7 @@ use zk_core::{
 
 use crate::bbs_proof::{generate_bbs_proof, BbsProof};
 use crate::link::{generate_linking_proof, LinkingProof};
-use crate::range_proof::{prove_range, RangeProof};
+use crate::range_proof::{prove_range, RangeProof, RangeProofInput};
 
 // ============================================================================
 // AssembledPacket — the rich in-memory proof before serialization
@@ -165,7 +165,7 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
 
     for predicate in predicates {
         let bundle = prove_predicate(
-            pk, credential, schema, predicate, &bbs_proof, nonce, params, rng,
+            credential, schema, predicate, &bbs_proof, nonce, params, rng,
         )?;
         predicate_proofs.push(bundle);
     }
@@ -201,7 +201,6 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
 /// is established by the proof structure and the schema, not by an additional
 /// cryptographic proof — in this architecture they are proven independently.
 fn prove_predicate<R: RngCore + CryptoRng>(
-    _pk: &CredentialPublicKey,
     credential: &Credential,
     schema: &CredentialSchema,
     predicate: &Predicate,
@@ -286,13 +285,15 @@ fn prove_predicate<R: RngCore + CryptoRng>(
             // ----- Range proof: proves value_u64 >= lower_bound -----
             let n_bits = required_bits(value_u64.saturating_sub(lower_bound).max(1));
             let range_proof = prove_range(
-                params,
-                value_u64,
-                &shared_blinding,
-                &range_commitment,
-                lower_bound,
-                n_bits,
-                nonce,
+                RangeProofInput {
+                    params,
+                    value: value_u64,
+                    blinding: &shared_blinding,
+                    commitment: &range_commitment,
+                    lower_bound,
+                    n_bits,
+                    nonce,
+                },
                 rng,
             )?;
 
@@ -400,7 +401,7 @@ fn compute_range_value(
         PredicateOp::IntegerAtLeast => {
             // Integer attribute — value and threshold are in the same units.
             let v = match attr {
-                Attribute::Integer(n) => *n as u64,
+                Attribute::Integer(n) => *n,
                 _ => {
                     return Err(ZkError::CryptoError(
                         "IntegerAtLeast needs an Integer attribute".into(),

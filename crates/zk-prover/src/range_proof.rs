@@ -169,21 +169,47 @@ pub struct RangeProof {
 }
 
 // ============================================================================
+// Input structs for multi-argument functions
+// ============================================================================
+
+/// Inputs for [`prove_range`].
+///
+/// Groups the cryptographic context and predicate inputs together so the
+/// function signature stays narrow. This is the standard pattern in arkworks
+/// and dalek-cryptography for functions that need many related inputs.
+pub struct RangeProofInput<'a> {
+    /// Fixed Pedersen commitment parameters (G, H generators).
+    pub params: &'a CommitmentParams,
+    /// The secret value `v` (e.g. age as a u64).
+    pub value: u64,
+    /// The blinding factor `r` for commitment `C = v·G + r·H`.
+    pub blinding: &'a BlindingFactor,
+    /// The pre-computed Pedersen commitment `C` to include in the proof.
+    pub commitment: &'a Commitment,
+    /// The lower bound of the predicate (the "18" in "age ≥ 18").
+    pub lower_bound: u64,
+    /// Number of bits for the decomposition (e.g. 7 for range [0, 128)).
+    pub n_bits: usize,
+    /// The Verifier's session nonce — binds the range proof to the session.
+    pub nonce: &'a [u8; 32],
+}
+
+/// Internal inputs for [`prove_bit_commitment`].
+struct BitProofInput<'a> {
+    params: &'a CommitmentParams,
+    c_proj: G1Projective,
+    c_affine: G1Affine,
+    bit: bool,
+    r_b: Fr,
+    nonce: &'a [u8; 32],
+    bit_index: usize,
+}
+
+// ============================================================================
 // Proof generation
 // ============================================================================
 
 /// Generate a range proof for predicate `v ≥ lower_bound`.
-///
-/// # Parameters
-///
-/// - `params`:      the fixed Pedersen commitment parameters (G, H generators).
-/// - `value`:       the secret value `v` (e.g., age as a u64).
-/// - `blinding`:    the blinding factor `r` for the commitment `C = v·G + r·H`.
-/// - `commitment`:  the pre-computed Pedersen commitment `C` to include in proof.
-/// - `lower_bound`: the lower bound of the predicate (the "18" in "age ≥ 18").
-/// - `n_bits`:      number of bits for the decomposition (e.g. 7 for range [0,128)).
-/// - `nonce`:       the Verifier's session nonce — binds the range proof to the session.
-/// - `rng`:         a CSPRNG.
 ///
 /// # Returns
 ///
@@ -191,18 +217,22 @@ pub struct RangeProof {
 ///
 /// # Errors
 ///
-/// Returns `Err` if `value < lower_bound` (predicate is false) or if
-/// `value − lower_bound ≥ 2^n_bits` (value doesn't fit in the declared bit width).
+/// Returns `Err` if `input.value < input.lower_bound` (predicate is false) or if
+/// `input.value − input.lower_bound ≥ 2^input.n_bits` (value doesn't fit in the
+/// declared bit width).
 pub fn prove_range<R: RngCore + CryptoRng>(
-    params: &CommitmentParams,
-    value: u64,
-    blinding: &BlindingFactor,
-    commitment: &Commitment,
-    lower_bound: u64,
-    n_bits: usize,
-    nonce: &[u8; 32],
+    input: RangeProofInput<'_>,
     rng: &mut R,
 ) -> Result<RangeProof, ZkError> {
+    let RangeProofInput {
+        params,
+        value,
+        blinding,
+        commitment,
+        lower_bound,
+        n_bits,
+        nonce,
+    } = input;
     // ----- Validation -----
     if n_bits == 0 || n_bits > MAX_BITS {
         return Err(ZkError::CryptoError(format!(
@@ -307,7 +337,18 @@ pub fn prove_range<R: RngCore + CryptoRng>(
         let c_i_affine = bit_commitments_affine[i];
         let r_i = bit_blindings[i];
 
-        let proof = prove_bit_commitment(params, c_i_proj, c_i_affine, bit, r_i, nonce, i, rng)?;
+        let proof = prove_bit_commitment(
+            BitProofInput {
+                params,
+                c_proj: c_i_proj,
+                c_affine: c_i_affine,
+                bit,
+                r_b: r_i,
+                nonce,
+                bit_index: i,
+            },
+            rng,
+        )?;
         bit_proofs.push(proof);
     }
 
@@ -336,18 +377,21 @@ pub fn prove_range<R: RngCore + CryptoRng>(
 /// - `c_affine`: same point in affine form (for serialization in the hash).
 /// - `bit`: the actual bit value (determines which branch is "real").
 /// - `r_b`: the blinding factor used in `C`.
-/// - `nonce`: session nonce.
-/// - `bit_index`: which bit in the decomposition (used to domain-separate hashes).
+/// - `input.nonce`: session nonce.
+/// - `input.bit_index`: which bit in the decomposition (used to domain-separate hashes).
 fn prove_bit_commitment<R: RngCore + CryptoRng>(
-    params: &CommitmentParams,
-    c_proj: G1Projective,
-    c_affine: G1Affine,
-    bit: bool,
-    r_b: Fr,
-    nonce: &[u8; 32],
-    bit_index: usize,
+    input: BitProofInput<'_>,
     rng: &mut R,
 ) -> Result<BitCommitmentProof, ZkError> {
+    let BitProofInput {
+        params,
+        c_proj,
+        c_affine,
+        bit,
+        r_b,
+        nonce,
+        bit_index,
+    } = input;
     let g_proj = G1Projective::from(params.g);
     let h_proj = G1Projective::from(params.h);
 
@@ -438,7 +482,7 @@ fn bit_challenge(
 ) -> Result<Fr, ZkError> {
     let mut hasher = Sha256::new();
     hasher.update(b"ZK-RANGE-BIT-");
-    hasher.update(&(bit_index as u64).to_le_bytes());
+    hasher.update((bit_index as u64).to_le_bytes());
     for point in [c, a0, a1] {
         let mut buf = Vec::new();
         point
@@ -648,13 +692,15 @@ mod tests {
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
         let proof = prove_range(
-            &params,
-            value,
-            &blinding,
-            &commitment,
-            lower,
-            n_bits,
-            &nonce,
+            RangeProofInput {
+                params: &params,
+                value,
+                blinding: &blinding,
+                commitment: &commitment,
+                lower_bound: lower,
+                n_bits,
+                nonce: &nonce,
+            },
             &mut rng,
         )
         .expect("proof generation must succeed");
@@ -682,7 +728,18 @@ mod tests {
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
-        let result = prove_range(&params, 16, &blinding, &commitment, 18, 7, &nonce, &mut rng);
+        let result = prove_range(
+            RangeProofInput {
+                params: &params,
+                value: 16,
+                blinding: &blinding,
+                commitment: &commitment,
+                lower_bound: 18,
+                n_bits: 7,
+                nonce: &nonce,
+            },
+            &mut rng,
+        );
         assert!(
             result.is_err(),
             "value 16 < lower 18 must be rejected at prove time"
@@ -761,13 +818,15 @@ mod tests {
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
         let result = prove_range(
-            &params,
-            150,
-            &blinding,
-            &commitment,
-            18,
-            7,
-            &nonce,
+            RangeProofInput {
+                params: &params,
+                value: 150,
+                blinding: &blinding,
+                commitment: &commitment,
+                lower_bound: 18,
+                n_bits: 7,
+                nonce: &nonce,
+            },
             &mut rng,
         );
         assert!(
@@ -786,7 +845,18 @@ mod tests {
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
         // n_bits = 0 is mathematically invalid for Bulletproofs
-        let result = prove_range(&params, 18, &blinding, &commitment, 18, 0, &nonce, &mut rng);
+        let result = prove_range(
+            RangeProofInput {
+                params: &params,
+                value: 18,
+                blinding: &blinding,
+                commitment: &commitment,
+                lower_bound: 18,
+                n_bits: 0,
+                nonce: &nonce,
+            },
+            &mut rng,
+        );
         assert!(
             result.is_err(),
             "0-bit range proof must be gracefully rejected"
@@ -804,13 +874,15 @@ mod tests {
 
         // max bits is 64. Requesting 65 must fail.
         let result = prove_range(
-            &params,
-            18,
-            &blinding,
-            &commitment,
-            18,
-            65,
-            &nonce,
+            RangeProofInput {
+                params: &params,
+                value: 18,
+                blinding: &blinding,
+                commitment: &commitment,
+                lower_bound: 18,
+                n_bits: 65,
+                nonce: &nonce,
+            },
             &mut rng,
         );
         assert!(

@@ -137,7 +137,7 @@ pub struct LinkingProof {
 /// # Parameters
 ///
 /// - `pk`:         the Authority's public key (provides `H` generator via `h_0`
-///                 and `G` via the standard G1 generator).
+///   and `G` via the standard G1 generator).
 /// - `bbs_proof`:  the already-generated BBS+ proof (provides `m̂[k]` and `c`).
 /// - `pedersen_commitment`: the Pedersen commitment `C = m[k]·G + r·H`.
 /// - `pedersen_blinding`: the blinding factor `r` used in `C`.

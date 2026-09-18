@@ -91,8 +91,8 @@ use zk_prover::BbsProof;
 /// - `pk`:    the Authority's public key.
 /// - `proof`: the `BbsProof` received from the Prover.
 /// - `nonce`: the raw nonce bytes that were embedded in the `ProofRequest`.
-///            The caller is responsible for extracting this from the packet
-///            and must have already consumed it from the `NonceStore`.
+///   The caller is responsible for extracting this from the packet
+///   and must have already consumed it from the `NonceStore`.
 ///
 /// # Returns
 ///
