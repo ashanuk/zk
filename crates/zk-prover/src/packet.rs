@@ -40,8 +40,8 @@ use serde::{Deserialize, Serialize};
 
 use zk_authority::keys::CredentialPublicKey;
 use zk_core::{
-    Attribute, BlindingFactor, Commitment, CommitmentParams,
-    Credential, CredentialSchema, Predicate, PredicateOp, ZkError,
+    Attribute, BlindingFactor, Commitment, CommitmentParams, Credential, CredentialSchema,
+    Predicate, PredicateOp, ZkError,
 };
 
 use crate::bbs_proof::{generate_bbs_proof, BbsProof};
@@ -250,7 +250,8 @@ fn prove_predicate<R: RngCore + CryptoRng>(
 
             // Serialize the disclosed scalar for the Verifier
             let mut scalar_bytes = Vec::new();
-            attr_scalar.serialize_compressed(&mut scalar_bytes)
+            attr_scalar
+                .serialize_compressed(&mut scalar_bytes)
                 .map_err(|e| ZkError::CryptoError(format!("scalar serialization failed: {e}")))?;
 
             Ok(PredicateProofBundle {
@@ -307,7 +308,13 @@ fn prove_predicate<R: RngCore + CryptoRng>(
             let link_commitment = Commitment::commit(params, &attr_scalar, &link_blinding);
 
             let linking_proof = generate_linking_proof(
-                bbs_proof, &link_commitment, &link_blinding, &attr_scalar, attr_index, params, rng,
+                bbs_proof,
+                &link_commitment,
+                &link_blinding,
+                &attr_scalar,
+                attr_index,
+                params,
+                rng,
             )?;
 
             Ok(PredicateProofBundle {
@@ -319,7 +326,6 @@ fn prove_predicate<R: RngCore + CryptoRng>(
         }
     }
 }
-
 
 /// Determine the numeric value and lower bound for a predicate.
 ///
@@ -334,7 +340,10 @@ fn prove_predicate<R: RngCore + CryptoRng>(
 ///
 /// Returns `(value, lower_bound, cutoff_days)` where the range proof proves `value ≥ lower_bound`.
 /// For DOB we flip the comparison so the returned tuple is in the same direction.
-fn compute_range_value(attr: &Attribute, predicate: &Predicate) -> Result<(u64, u64, Option<u64>), ZkError> {
+fn compute_range_value(
+    attr: &Attribute,
+    predicate: &Predicate,
+) -> Result<(u64, u64, Option<u64>), ZkError> {
     use chrono::{Datelike, NaiveDate, Utc};
     match &predicate.op {
         PredicateOp::AgeAtLeast => {
@@ -350,7 +359,11 @@ fn compute_range_value(attr: &Attribute, predicate: &Predicate) -> Result<(u64, 
                     }
                     days as u64
                 }
-                _ => return Err(ZkError::CryptoError("AgeAtLeast needs a Date attribute".into())),
+                _ => {
+                    return Err(ZkError::CryptoError(
+                        "AgeAtLeast needs a Date attribute".into(),
+                    ))
+                }
             };
 
             // Compute the cutoff date = today minus threshold_years.
@@ -361,16 +374,14 @@ fn compute_range_value(attr: &Attribute, predicate: &Predicate) -> Result<(u64, 
             let today = Utc::now().date_naive();
             let threshold = predicate.threshold as i32;
             // Cutoff date: exact birthday threshold_years ago.
-            let cutoff = NaiveDate::from_ymd_opt(
-                today.year() - threshold,
-                today.month(),
-                today.day(),
-            )
-            .unwrap_or_else(|| {
-                // Feb 29 edge case: if today is Feb 29 and we subtract years,
-                // fall back to Feb 28 of that year.
-                NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), 28).unwrap()
-            });
+            let cutoff =
+                NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), today.day())
+                    .unwrap_or_else(|| {
+                        // Feb 29 edge case: if today is Feb 29 and we subtract years,
+                        // fall back to Feb 28 of that year.
+                        NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), 28)
+                            .unwrap()
+                    });
             let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
             let cutoff_days = cutoff.signed_duration_since(epoch).num_days() as u64;
 
@@ -390,17 +401,22 @@ fn compute_range_value(attr: &Attribute, predicate: &Predicate) -> Result<(u64, 
             // Integer attribute — value and threshold are in the same units.
             let v = match attr {
                 Attribute::Integer(n) => *n as u64,
-                _ => return Err(ZkError::CryptoError("IntegerAtLeast needs an Integer attribute".into())),
+                _ => {
+                    return Err(ZkError::CryptoError(
+                        "IntegerAtLeast needs an Integer attribute".into(),
+                    ))
+                }
             };
             Ok((v, predicate.threshold, None))
         }
         PredicateOp::TextEquals => {
             // TextEquals does not use range proofs — this should never be called.
-            Err(ZkError::CryptoError("TextEquals does not use range proofs".into()))
+            Err(ZkError::CryptoError(
+                "TextEquals does not use range proofs".into(),
+            ))
         }
     }
 }
-
 
 /// Compute the minimum number of bits needed to represent `value` in binary.
 ///
@@ -428,7 +444,7 @@ fn required_bits(value: u64) -> usize {
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{issue, credential_keygen};
+    use zk_authority::{credential_keygen, issue};
     use zk_core::{AttributeFieldMeta, CredentialSchema};
 
     fn setup() -> (
@@ -442,13 +458,22 @@ mod tests {
         let attrs = vec![
             Attribute::Date("1998-05-15".into()), // index 0: DOB (range-provable)
             Attribute::Text("199812345V".into()), // index 1: NIC
-            Attribute::Text("Alice".into()),       // index 2: Name
+            Attribute::Text("Alice".into()),      // index 2: Name
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -472,9 +497,8 @@ mod tests {
             expected_text: None,
         };
 
-        let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
-        );
+        let result =
+            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
         assert!(result.is_ok(), "packet assembly must succeed: {:?}", result);
     }
 
@@ -494,9 +518,8 @@ mod tests {
             expected_text: None,
         };
 
-        let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
-        );
+        let result =
+            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
         assert!(
             matches!(result, Err(ZkError::CredentialExpired)),
             "expired credential must be rejected at assembly time"
@@ -516,9 +539,8 @@ mod tests {
             expected_text: None,
         };
 
-        let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
-        );
+        let result =
+            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
         assert!(result.is_err(), "non-range-provable field must be rejected");
     }
 
@@ -534,9 +556,8 @@ mod tests {
             expected_text: None,
         };
 
-        let result = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
-        );
+        let result =
+            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
         assert!(
             matches!(result, Err(ZkError::CryptoError(..))),
             "unknown field must return CryptoError"
@@ -546,7 +567,7 @@ mod tests {
     #[test]
     fn multiple_predicates_assembled_correctly() {
         let mut rng = thread_rng();
-        
+
         let attrs = vec![
             Attribute::Date("1998-05-15".into()),
             Attribute::Text("199812345V".into()),
@@ -555,10 +576,22 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
-                AttributeFieldMeta { name: "income".into(), range_provable: true },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "income".into(),
+                    range_provable: true,
+                },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -582,9 +615,9 @@ mod tests {
             },
         ];
 
-        let packet = assemble_proof_packet(
-            &pk, &cred, &schema, &predicates, &nonce, &params, &mut rng,
-        ).expect("multi-predicate assembly must succeed");
+        let packet =
+            assemble_proof_packet(&pk, &cred, &schema, &predicates, &nonce, &params, &mut rng)
+                .expect("multi-predicate assembly must succeed");
 
         // The packet must contain 2 predicate proofs (one per predicate)
         assert_eq!(packet.predicate_proofs.len(), 2);
@@ -597,10 +630,12 @@ mod tests {
         let mut rng = thread_rng();
         let (pk, cred, schema, params, nonce) = setup();
 
-        let packet = assemble_proof_packet(
-            &pk, &cred, &schema, &[], &nonce, &params, &mut rng,
-        ).expect("zero-predicate assembly must succeed");
+        let packet = assemble_proof_packet(&pk, &cred, &schema, &[], &nonce, &params, &mut rng)
+            .expect("zero-predicate assembly must succeed");
 
-        assert!(packet.predicate_proofs.is_empty(), "no predicate proofs should be generated");
+        assert!(
+            packet.predicate_proofs.is_empty(),
+            "no predicate proofs should be generated"
+        );
     }
 }

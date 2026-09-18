@@ -1,19 +1,14 @@
-use rand::thread_rng;
 use cbor4ii::serde::{from_slice, to_vec};
+use rand::thread_rng;
 
+use zk_authority::{issuance::issue, keys::credential_keygen};
 use zk_core::{
-    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp, ZkError
-};
-use zk_authority::{
-    issuance::issue,
-    keys::credential_keygen,
+    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
+    ZkError,
 };
 use zk_prover::packet::assemble_proof_packet;
 use zk_prover::AssembledPacket;
-use zk_verifier::{
-    nonce::NonceStore,
-    packet_verify::verify_assembled_packet,
-};
+use zk_verifier::{nonce::NonceStore, packet_verify::verify_assembled_packet};
 
 #[test]
 fn test_end_to_end_lifecycle() {
@@ -26,13 +21,23 @@ fn test_end_to_end_lifecycle() {
     // We define a schema with 3 attributes: Name, DOB, Income
     let schema = CredentialSchema {
         fields: vec![
-            AttributeFieldMeta { name: "name".into(), range_provable: false },
-            AttributeFieldMeta { name: "dob".into(), range_provable: true },
-            AttributeFieldMeta { name: "income".into(), range_provable: true },
+            AttributeFieldMeta {
+                name: "name".into(),
+                range_provable: false,
+            },
+            AttributeFieldMeta {
+                name: "dob".into(),
+                range_provable: true,
+            },
+            AttributeFieldMeta {
+                name: "income".into(),
+                range_provable: true,
+            },
         ],
     };
 
-    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
+    let (sk, pk) =
+        credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
 
     // =========================================================================
     // 2. Issuance (Authority -> User)
@@ -105,10 +110,10 @@ fn test_end_to_end_lifecycle() {
     // 5. Serialization & Transport (FR-7a QR Code Simulation)
     // =========================================================================
     let packet_bytes = to_vec(Vec::new(), &packet).expect("CBOR serialization failed");
-    
+
     // Currently, our RangeProof uses a linear OR-proof which is ~O(n).
     // A fully optimized Bulletproof with Inner-Product Argument is O(log n) and ~672 bytes.
-    // Therefore, our packet is currently ~11KB instead of ~2KB. 
+    // Therefore, our packet is currently ~11KB instead of ~2KB.
     // For FR-7a, we either need animated QR chunking or an upgraded Bulletproofs implementation.
     println!("Serialized Proof Packet Size: {} bytes (requires animated QR / chunking until Bulletproof IPA is implemented)", packet_bytes.len());
     assert!(
@@ -117,17 +122,20 @@ fn test_end_to_end_lifecycle() {
         packet_bytes.len()
     );
 
-    let received_packet: AssembledPacket = from_slice(&packet_bytes).expect("CBOR deserialization failed");
+    let received_packet: AssembledPacket =
+        from_slice(&packet_bytes).expect("CBOR deserialization failed");
 
     // =========================================================================
     // 6. Verification (Verifier)
     // =========================================================================
     // First, Verifier checks and consumes the nonce to prevent replay.
-    nonce_store.consume(&received_packet.nonce).expect("Nonce rejected");
+    nonce_store
+        .consume(&received_packet.nonce)
+        .expect("Nonce rejected");
 
     // Then, Verifier verifies the cryptographic proofs.
-    let verify_results = verify_assembled_packet(&pk, &received_packet, &params)
-        .expect("Verification must succeed");
+    let verify_results =
+        verify_assembled_packet(&pk, &received_packet, &params).expect("Verification must succeed");
 
     assert_eq!(verify_results.len(), 3);
     assert!(verify_results[0], "DOB predicate should pass");

@@ -84,8 +84,8 @@ use ark_std::UniformRand;
 use rand_core::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
 
-use zk_core::{BlindingFactor, Commitment, ZkError};
 use crate::bbs_proof::BbsProof;
+use zk_core::{BlindingFactor, Commitment, ZkError};
 
 // ============================================================================
 // LinkingProof struct
@@ -234,8 +234,8 @@ pub fn verify_linking_proof(
         + G1Projective::from(params.h) * link.r_link_hat)
         .into_affine();
 
-    let rhs = (G1Projective::from(link.t_link) + G1Projective::from(link.commitment) * c)
-        .into_affine();
+    let rhs =
+        (G1Projective::from(link.t_link) + G1Projective::from(link.commitment) * c).into_affine();
 
     if lhs != rhs {
         return Err(ZkError::VerificationFailed);
@@ -254,7 +254,8 @@ mod g1_serde {
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S: Serializer>(p: &G1Affine, s: S) -> Result<S::Ok, S::Error> {
         let mut buf = Vec::new();
-        p.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+        p.serialize_compressed(&mut buf)
+            .map_err(serde::ser::Error::custom)?;
         serde::Serialize::serialize(&buf, s)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<G1Affine, D::Error> {
@@ -269,7 +270,8 @@ mod fr_serde {
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S: Serializer>(f: &Fr, s: S) -> Result<S::Ok, S::Error> {
         let mut buf = Vec::new();
-        f.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+        f.serialize_compressed(&mut buf)
+            .map_err(serde::ser::Error::custom)?;
         serde::Serialize::serialize(&buf, s)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Fr, D::Error> {
@@ -286,10 +288,13 @@ mod fr_serde {
 mod tests {
     use super::*;
 
-    use rand::thread_rng;
-    use zk_authority::{issue, credential_keygen};
-    use zk_core::{Attribute, AttributeFieldMeta, BlindingFactor, Commitment, CommitmentParams, CredentialSchema};
     use crate::bbs_proof::generate_bbs_proof;
+    use rand::thread_rng;
+    use zk_authority::{credential_keygen, issue};
+    use zk_core::{
+        Attribute, AttributeFieldMeta, BlindingFactor, Commitment, CommitmentParams,
+        CredentialSchema,
+    };
 
     fn full_setup() -> (
         zk_authority::CredentialPublicKey,
@@ -305,9 +310,18 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -329,12 +343,19 @@ mod tests {
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &attr_value, &blinding);
 
-        let bbs_proof = generate_bbs_proof(&pk, &cred, &nonce, &mut rng)
-            .expect("BBS proof generation");
+        let bbs_proof =
+            generate_bbs_proof(&pk, &cred, &nonce, &mut rng).expect("BBS proof generation");
 
         let link = generate_linking_proof(
-            &bbs_proof, &commitment, &blinding, &attr_value, 0, &params, &mut rng,
-        ).expect("linking proof generation");
+            &bbs_proof,
+            &commitment,
+            &blinding,
+            &attr_value,
+            0,
+            &params,
+            &mut rng,
+        )
+        .expect("linking proof generation");
 
         let result = verify_linking_proof(&bbs_proof, &link, &params);
         assert!(result.is_ok(), "linking proof must verify: {:?}", result);
@@ -354,8 +375,15 @@ mod tests {
         // Generate linking proof with a WRONG blinding factor
         let wrong_blinding = BlindingFactor::random(&mut rng);
         let link = generate_linking_proof(
-            &bbs_proof, &commitment, &wrong_blinding, &attr_value, 0, &params, &mut rng,
-        ).expect("link gen");
+            &bbs_proof,
+            &commitment,
+            &wrong_blinding,
+            &attr_value,
+            0,
+            &params,
+            &mut rng,
+        )
+        .expect("link gen");
 
         let result = verify_linking_proof(&bbs_proof, &link, &params);
         assert!(
@@ -378,8 +406,15 @@ mod tests {
 
         // Generate linking proof for index 0 (correct)
         let link = generate_linking_proof(
-            &bbs_proof, &commitment, &blinding, &attr_value, 0, &params, &mut rng,
-        ).expect("link gen");
+            &bbs_proof,
+            &commitment,
+            &blinding,
+            &attr_value,
+            0,
+            &params,
+            &mut rng,
+        )
+        .expect("link gen");
 
         // Then swap the attr_index to 1 — wrong m_hat
         let mut tampered_link = link.clone();

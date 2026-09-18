@@ -268,11 +268,14 @@ pub fn prove_range<R: RngCore + CryptoRng>(
     let mut bit_commitments_proj: Vec<G1Projective> = Vec::with_capacity(n_bits);
     for (i, &bit) in bits.iter().enumerate() {
         let b_fr = Fr::from(bit as u64);
-        let c_i = G1Projective::from(params.g) * b_fr + G1Projective::from(params.h) * bit_blindings[i];
+        let c_i =
+            G1Projective::from(params.g) * b_fr + G1Projective::from(params.h) * bit_blindings[i];
         bit_commitments_proj.push(c_i);
     }
-    let bit_commitments_affine: Vec<G1Affine> =
-        bit_commitments_proj.iter().map(|p| p.into_affine()).collect();
+    let bit_commitments_affine: Vec<G1Affine> = bit_commitments_proj
+        .iter()
+        .map(|p| p.into_affine())
+        .collect();
 
     // -----------------------------------------------------------------------
     // Step 4 — Compute the Fiat-Shamir challenge for all OR-proofs together.
@@ -304,9 +307,7 @@ pub fn prove_range<R: RngCore + CryptoRng>(
         let c_i_affine = bit_commitments_affine[i];
         let r_i = bit_blindings[i];
 
-        let proof = prove_bit_commitment(
-            params, c_i_proj, c_i_affine, bit, r_i, nonce, i, rng,
-        )?;
+        let proof = prove_bit_commitment(params, c_i_proj, c_i_affine, bit, r_i, nonce, i, rng)?;
         bit_proofs.push(proof);
     }
 
@@ -381,7 +382,14 @@ fn prove_bit_commitment<R: RngCore + CryptoRng>(
         // Satisfies: s₀·H = k₀·H + e₀·r_b·H = A₀ + e₀·C (since C = r_b·H)
         let s0 = k0 + e0 * r_b;
 
-        Ok(BitCommitmentProof { a0, a1, e0, e1, s0, s1 })
+        Ok(BitCommitmentProof {
+            a0,
+            a1,
+            e0,
+            e1,
+            s0,
+            s1,
+        })
     } else {
         // ===== REAL branch: b = 1 =====
         // "I know r such that C − G = r·H"
@@ -409,7 +417,14 @@ fn prove_bit_commitment<R: RngCore + CryptoRng>(
         // Satisfies: s₁·H = k₁·H + e₁·r_b·H = A₁ + e₁·(C−G) (since C−G = r_b·H)
         let s1 = k1 + e1 * r_b;
 
-        Ok(BitCommitmentProof { a0, a1, e0, e1, s0, s1 })
+        Ok(BitCommitmentProof {
+            a0,
+            a1,
+            e0,
+            e1,
+            s0,
+            s1,
+        })
     }
 }
 
@@ -462,9 +477,7 @@ pub fn verify_range_proof(
     if proof.n_bits == 0 || proof.n_bits > MAX_BITS {
         return Err(ZkError::VerificationFailed);
     }
-    if proof.bit_commitments.len() != proof.n_bits
-        || proof.bit_proofs.len() != proof.n_bits
-    {
+    if proof.bit_commitments.len() != proof.n_bits || proof.bit_proofs.len() != proof.n_bits {
         return Err(ZkError::VerificationFailed);
     }
 
@@ -482,9 +495,7 @@ pub fn verify_range_proof(
     //
     // We compute the LHS via MSM (Pippenger) for efficiency.
     // -----------------------------------------------------------------------
-    let scalars: Vec<Fr> = (0..proof.n_bits)
-        .map(|i| Fr::from(1u64 << i))
-        .collect();
+    let scalars: Vec<Fr> = (0..proof.n_bits).map(|i| Fr::from(1u64 << i)).collect();
     let lhs_proj = G1Projective::msm(&proof.bit_commitments, &scalars)
         .map_err(|_| ZkError::VerificationFailed)?;
 
@@ -561,7 +572,8 @@ mod g1_serde {
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S: Serializer>(p: &G1Affine, s: S) -> Result<S::Ok, S::Error> {
         let mut buf = Vec::new();
-        p.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+        p.serialize_compressed(&mut buf)
+            .map_err(serde::ser::Error::custom)?;
         serde::Serialize::serialize(&buf, s)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<G1Affine, D::Error> {
@@ -579,7 +591,8 @@ mod g1_vec_serde {
         let mut seq = s.serialize_seq(Some(v.len()))?;
         for p in v {
             let mut buf = Vec::new();
-            p.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+            p.serialize_compressed(&mut buf)
+                .map_err(serde::ser::Error::custom)?;
             seq.serialize_element(&buf)?;
         }
         seq.end()
@@ -587,7 +600,9 @@ mod g1_vec_serde {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<G1Affine>, D::Error> {
         let raw: Vec<Vec<u8>> = Deserialize::deserialize(d)?;
         raw.iter()
-            .map(|b| G1Affine::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom))
+            .map(|b| {
+                G1Affine::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom)
+            })
             .collect()
     }
 }
@@ -598,7 +613,8 @@ mod fr_serde {
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S: Serializer>(f: &Fr, s: S) -> Result<S::Ok, S::Error> {
         let mut buf = Vec::new();
-        f.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+        f.serialize_compressed(&mut buf)
+            .map_err(serde::ser::Error::custom)?;
         serde::Serialize::serialize(&buf, s)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Fr, D::Error> {
@@ -631,8 +647,17 @@ mod tests {
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
-        let proof = prove_range(&params, value, &blinding, &commitment, lower, n_bits, &nonce, &mut rng)
-            .expect("proof generation must succeed");
+        let proof = prove_range(
+            &params,
+            value,
+            &blinding,
+            &commitment,
+            lower,
+            n_bits,
+            &nonce,
+            &mut rng,
+        )
+        .expect("proof generation must succeed");
 
         (commitment, blinding, proof)
     }
@@ -658,7 +683,10 @@ mod tests {
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
         let result = prove_range(&params, 16, &blinding, &commitment, 18, 7, &nonce, &mut rng);
-        assert!(result.is_err(), "value 16 < lower 18 must be rejected at prove time");
+        assert!(
+            result.is_err(),
+            "value 16 < lower 18 must be rejected at prove time"
+        );
     }
 
     #[test]
@@ -732,7 +760,16 @@ mod tests {
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
-        let result = prove_range(&params, 150, &blinding, &commitment, 18, 7, &nonce, &mut rng);
+        let result = prove_range(
+            &params,
+            150,
+            &blinding,
+            &commitment,
+            18,
+            7,
+            &nonce,
+            &mut rng,
+        );
         assert!(
             result.is_err(),
             "value exceeding bit capacity must be rejected at prove time"
@@ -766,7 +803,16 @@ mod tests {
         let commitment = Commitment::commit(&params, &v_fr, &blinding);
 
         // max bits is 64. Requesting 65 must fail.
-        let result = prove_range(&params, 18, &blinding, &commitment, 18, 65, &nonce, &mut rng);
+        let result = prove_range(
+            &params,
+            18,
+            &blinding,
+            &commitment,
+            18,
+            65,
+            &nonce,
+            &mut rng,
+        );
         assert!(
             result.is_err(),
             "exceeding max bit capacity must be gracefully rejected"

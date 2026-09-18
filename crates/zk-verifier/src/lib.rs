@@ -15,4 +15,3 @@ pub mod verify;
 pub use nonce::NonceStore;
 pub use packet_verify::verify_assembled_packet;
 pub use verify::verify_bbs_proof;
-
