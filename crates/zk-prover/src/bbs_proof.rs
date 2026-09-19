@@ -245,6 +245,28 @@ pub fn generate_bbs_proof<R: RngCore + CryptoRng>(
     nonce: &[u8; 32],
     rng: &mut R,
 ) -> Result<BbsProof, ZkError> {
+    generate_bbs_proof_internal(pk, credential, nonce, rng, None)
+}
+
+/// Generate a BBS+ proof whose Fiat-Shamir challenge also commits to the
+/// device Schnorr commitment.
+pub fn generate_bbs_proof_with_device_commitment<R: RngCore + CryptoRng>(
+    pk: &CredentialPublicKey,
+    credential: &Credential,
+    nonce: &[u8; 32],
+    device_commitment: &G1Affine,
+    rng: &mut R,
+) -> Result<BbsProof, ZkError> {
+    generate_bbs_proof_internal(pk, credential, nonce, rng, Some(device_commitment))
+}
+
+fn generate_bbs_proof_internal<R: RngCore + CryptoRng>(
+    pk: &CredentialPublicKey,
+    credential: &Credential,
+    nonce: &[u8; 32],
+    rng: &mut R,
+    device_commitment: Option<&G1Affine>,
+) -> Result<BbsProof, ZkError> {
     // -----------------------------------------------------------------------
     // Step 1 — Parse the stored BBS+ signature from the credential.
     //
@@ -376,7 +398,8 @@ pub fn generate_bbs_proof<R: RngCore + CryptoRng>(
     // big-endian integer and reduce mod q. The bias from this reduction is
     // at most 2^256 / q ≈ 2 in 2^255, negligible.
     // -----------------------------------------------------------------------
-    let challenge = compute_fiat_shamir_challenge(&a_prime, &a_bar, &d, &c1, &c2, nonce)?;
+    let challenge =
+        compute_fiat_shamir_challenge(&a_prime, &a_bar, &d, &c1, &c2, nonce, device_commitment)?;
 
     // -----------------------------------------------------------------------
     // Step 8 — Compute Schnorr responses.
@@ -462,6 +485,7 @@ fn compute_fiat_shamir_challenge(
     c1: &G1Affine,
     c2: &G1Affine,
     nonce: &[u8; 32],
+    device_commitment: Option<&G1Affine>,
 ) -> Result<Fr, ZkError> {
     let mut hasher = Sha256::new();
 
@@ -488,6 +512,17 @@ fn compute_fiat_shamir_challenge(
     hasher.update(b"N:");
     hasher.update(nonce);
 
+    if let Some(device_commitment) = device_commitment {
+        hasher.update(b"DEVICE-T:");
+        let mut buf = Vec::new();
+        device_commitment
+            .serialize_compressed(&mut buf)
+            .map_err(|e| {
+                ZkError::CryptoError(format!("device commitment serialization for hash: {e}"))
+            })?;
+        hasher.update(&buf);
+    }
+
     let hash_bytes = hasher.finalize();
 
     // Reduce the 256-bit hash output mod q.
@@ -509,11 +544,11 @@ mod g1_serde {
         let mut buf = Vec::new();
         p.serialize_compressed(&mut buf)
             .map_err(serde::ser::Error::custom)?;
-        serde::Serialize::serialize(&buf, s)
+        s.serialize_bytes(&buf)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<G1Affine, D::Error> {
-        let bytes: Vec<u8> = Deserialize::deserialize(d)?;
+        let bytes = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
         G1Affine::deserialize_compressed(bytes.as_slice()).map_err(serde::de::Error::custom)
     }
 }
@@ -527,11 +562,11 @@ mod fr_serde {
         let mut buf = Vec::new();
         f.serialize_compressed(&mut buf)
             .map_err(serde::ser::Error::custom)?;
-        serde::Serialize::serialize(&buf, s)
+        s.serialize_bytes(&buf)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Fr, D::Error> {
-        let bytes: Vec<u8> = Deserialize::deserialize(d)?;
+        let bytes = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
         Fr::deserialize_compressed(bytes.as_slice()).map_err(serde::de::Error::custom)
     }
 }
@@ -548,15 +583,15 @@ mod fr_vec_serde {
             let mut buf = Vec::new();
             f.serialize_compressed(&mut buf)
                 .map_err(serde::ser::Error::custom)?;
-            seq.serialize_element(&buf)?;
+            seq.serialize_element(&serde_bytes::Bytes::new(&buf))?;
         }
         seq.end()
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Fr>, D::Error> {
-        let raw: Vec<Vec<u8>> = Deserialize::deserialize(d)?;
+        let raw: Vec<serde_bytes::ByteBuf> = Deserialize::deserialize(d)?;
         raw.iter()
-            .map(|b| Fr::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom))
+            .map(|b| Fr::deserialize_compressed(b.as_ref()).map_err(serde::de::Error::custom))
             .collect()
     }
 }

@@ -68,6 +68,13 @@ pub enum Attribute {
     /// (i.e., "this exact string was signed by the Authority").
     Text(String),
 
+    /// Canonically compressed BLS12-381 device public key bytes.
+    ///
+    /// The bytes are hashed to an `Fr` scalar before BBS+ signing. The public
+    /// key itself is safe to transport; the corresponding private key never
+    /// leaves the holder device (NFR-2).
+    DevicePublicKey(Vec<u8>),
+
     /// A boolean flag (e.g. "is_verified", "has_driving_licence").
     ///
     /// Encoded as 0 (false) or 1 (true). Simple and unambiguous.
@@ -139,6 +146,11 @@ impl Attribute {
             // -----------------------------------------------------------------
             Attribute::Text(s) => {
                 let hash = Sha256::digest(s.as_bytes());
+                Ok(Fr::from_be_bytes_mod_order(&hash))
+            }
+
+            Attribute::DevicePublicKey(bytes) => {
+                let hash = Sha256::digest(bytes);
                 Ok(Fr::from_be_bytes_mod_order(&hash))
             }
 
@@ -261,6 +273,15 @@ mod tests {
         let s1 = attr.to_scalar("name").expect("must encode");
         let s2 = attr.to_scalar("name").expect("must encode again");
         assert_eq!(s1, s2, "SHA-256 encoding must be deterministic");
+    }
+
+    #[test]
+    fn device_public_key_encoding_is_deterministic() {
+        let attr = Attribute::DevicePublicKey(vec![1, 2, 3]);
+        assert_eq!(
+            attr.to_scalar("device_pk").unwrap(),
+            attr.to_scalar("device_pk").unwrap()
+        );
     }
 
     #[test]

@@ -77,8 +77,26 @@ use ark_serialize::CanonicalSerialize;
 use sha2::{Digest, Sha256};
 
 use zk_authority::keys::CredentialPublicKey;
-use zk_core::ZkError;
-use zk_prover::BbsProof;
+use zk_core::{CommitmentParams, ZkError};
+use zk_prover::{AggregatedRangeProof, BbsProof, RangeProof};
+
+/// Verify an aggregated logarithmic Bulletproof range transcript.
+pub fn verify_aggregated_range(
+    params: &CommitmentParams,
+    proof: &AggregatedRangeProof,
+    nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    zk_prover::verify_aggregated_range(params, proof, nonce)
+}
+
+/// Verify a logarithmic Bulletproof range proof at the verifier boundary.
+pub fn verify_range_proof(
+    params: &CommitmentParams,
+    proof: &RangeProof,
+    nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    zk_prover::verify_range_proof(params, proof, nonce)
+}
 
 // ============================================================================
 // Main verification function
@@ -110,6 +128,25 @@ pub fn verify_bbs_proof(
     pk: &CredentialPublicKey,
     proof: &BbsProof,
     nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    verify_bbs_proof_internal(pk, proof, nonce, None)
+}
+
+/// Verify a BBS+ proof bound to a device Schnorr commitment.
+pub fn verify_bbs_proof_with_device_commitment(
+    pk: &CredentialPublicKey,
+    proof: &BbsProof,
+    nonce: &[u8; 32],
+    device_commitment: &G1Affine,
+) -> Result<(), ZkError> {
+    verify_bbs_proof_internal(pk, proof, nonce, Some(device_commitment))
+}
+
+fn verify_bbs_proof_internal(
+    pk: &CredentialPublicKey,
+    proof: &BbsProof,
+    nonce: &[u8; 32],
+    device_commitment: Option<&G1Affine>,
 ) -> Result<(), ZkError> {
     // ----- Guard: proof attribute count must match the public key schema -----
     //
@@ -150,6 +187,7 @@ pub fn verify_bbs_proof(
         &proof.c1,
         &proof.c2,
         nonce,
+        device_commitment,
     )?;
 
     // The challenge stored in the proof must match what we compute from the
@@ -268,6 +306,7 @@ fn compute_fiat_shamir_challenge(
     c1: &G1Affine,
     c2: &G1Affine,
     nonce: &[u8; 32],
+    device_commitment: Option<&G1Affine>,
 ) -> Result<Fr, ZkError> {
     let mut hasher = Sha256::new();
 
@@ -288,6 +327,17 @@ fn compute_fiat_shamir_challenge(
 
     hasher.update(b"N:");
     hasher.update(nonce);
+
+    if let Some(device_commitment) = device_commitment {
+        hasher.update(b"DEVICE-T:");
+        let mut buf = Vec::new();
+        device_commitment
+            .serialize_compressed(&mut buf)
+            .map_err(|e| {
+                ZkError::CryptoError(format!("device commitment serialization for hash: {e}"))
+            })?;
+        hasher.update(&buf);
+    }
 
     let hash_bytes = hasher.finalize();
     Ok(Fr::from_be_bytes_mod_order(&hash_bytes))

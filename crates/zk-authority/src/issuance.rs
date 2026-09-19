@@ -49,9 +49,10 @@
 //! explicitly and re-try with a new `e` rather than panicking, because this
 //! is a library that must be robust.
 
-use ark_bls12_381::{Fr, G1Projective};
+use ark_bls12_381::{Fr, G1Affine, G1Projective};
 use ark_ec::CurveGroup;
 use ark_ff::{Field, Zero};
+use ark_serialize::CanonicalSerialize;
 use ark_std::UniformRand;
 use chrono::Utc;
 use rand_core::{CryptoRng, RngCore};
@@ -206,6 +207,46 @@ pub fn issue<R: RngCore + CryptoRng>(
         issued_at: now,
         expires_at,
     })
+}
+
+/// Input parameters for issuing a credential with a device key.
+pub struct DeviceIssuanceInput<'a> {
+    pub sk: &'a CredentialSecretKey,
+    pub pk: &'a CredentialPublicKey,
+    pub schema: &'a CredentialSchema,
+    pub attributes: Vec<Attribute>,
+    pub device_public_key: &'a G1Affine,
+    pub holder_id: &'a str,
+    pub validity_years: u32,
+}
+
+/// Issue a credential with an Authority-signed device public-key attribute.
+///
+/// The holder supplies only the public point at enrolment; the corresponding
+/// private scalar remains on the holder device. The key is appended to the
+/// signed attribute vector so its position is stable for existing attributes.
+pub fn issue_with_device_key<R: RngCore + CryptoRng>(
+    input: DeviceIssuanceInput<'_>,
+    rng: &mut R,
+) -> Result<Credential, ZkError> {
+    let mut device_bytes = Vec::new();
+    input
+        .device_public_key
+        .serialize_compressed(&mut device_bytes)
+        .map_err(|e| {
+            ZkError::CryptoError(format!("device public key serialization failed: {e}"))
+        })?;
+    let mut attributes = input.attributes;
+    attributes.push(Attribute::DevicePublicKey(device_bytes));
+    issue(
+        input.sk,
+        input.pk,
+        input.schema,
+        attributes,
+        input.holder_id,
+        input.validity_years,
+        rng,
+    )
 }
 
 // ============================================================================

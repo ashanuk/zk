@@ -32,12 +32,12 @@ Read the complete SRS document for detailed requirements and design rationale:
 
 | ID | Summary |
 |----|---------|
-| FR-1 | Credential Issuance (static attributes, signed by Authority) |
+| FR-1 | Credential Issuance (static attributes plus appended signed device public key) |
 | FR-1b | Status Sync (dynamic attributes, opportunistic refresh) |
 | FR-2 | Selective Disclosure (ZK predicate proofs, no raw values) |
 | FR-3 | Nonce Binding (fresh nonce in every proof) |
 | FR-4 | Range Proofs (numeric predicates without revealing values) |
-| FR-5 | Proof Verification (independent, using Authority public key) |
+| FR-5 | Proof Verification (Authority public key plus signed-device-key PoK) |
 | FR-6 | Nonce Lifecycle (one-time use, reject reused nonces) |
 | FR-7a | Offline QR-based exchange (no network) |
 | FR-7b | Online encrypted channel (TLS + nonce) |
@@ -49,7 +49,7 @@ Read the complete SRS document for detailed requirements and design rationale:
 | ID | Summary |
 |----|---------|
 | NFR-1 | Proof generation ≤ few seconds on mid-range phone |
-| NFR-2 | Private key + signed data in hardware-backed secure storage |
+| NFR-2 | Device private key + signed credential in hardware-backed storage; nonce-bound device PoK |
 | NFR-3 | Offline mode requires zero network for static predicates |
 | NFR-4 | Verifier runs checks locally, no phone-home to Authority |
 

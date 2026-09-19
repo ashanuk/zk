@@ -256,10 +256,10 @@ mod g1_serde {
         let mut buf = Vec::new();
         p.serialize_compressed(&mut buf)
             .map_err(serde::ser::Error::custom)?;
-        serde::Serialize::serialize(&buf, s)
+        s.serialize_bytes(&buf)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<G1Affine, D::Error> {
-        let b: Vec<u8> = Deserialize::deserialize(d)?;
+        let b = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
         G1Affine::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom)
     }
 }
@@ -272,10 +272,10 @@ mod fr_serde {
         let mut buf = Vec::new();
         f.serialize_compressed(&mut buf)
             .map_err(serde::ser::Error::custom)?;
-        serde::Serialize::serialize(&buf, s)
+        s.serialize_bytes(&buf)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Fr, D::Error> {
-        let b: Vec<u8> = Deserialize::deserialize(d)?;
+        let b = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
         Fr::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom)
     }
 }

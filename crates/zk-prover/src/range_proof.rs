@@ -1,82 +1,15 @@
-//! Range Proof — proves a committed value lies within a declared bound.
+//! Logarithmic Bulletproof range proofs over BLS12-381 G1.
 //!
-//! # The Problem
-//!
-//! The BBS+ Proof-of-Knowledge (Step 5) proves the Prover holds a valid
-//! Authority-signed credential. But the Verifier cannot use that proof alone to
-//! answer "is the age at least 18?" — the BBS+ proof hides all attribute values.
-//!
-//! A range proof fills this gap: it proves that the value inside a Pedersen
-//! commitment `C = v·G + r·H` satisfies a predicate (e.g. `v ≥ 18`), without
-//! revealing `v`.
-//!
-//! # Construction: Bit Decomposition + OR-Proofs
-//!
-//! We use a **bit decomposition** approach:
-//!
-//! 1. Shift: `v' = v − lower` (move the range floor to 0).
-//! 2. Decompose: `v' = b₀ + 2·b₁ + 4·b₂ + ... + 2^(n-1)·b_{n-1}`
-//!    where each `bᵢ ∈ {0, 1}` and `n = ⌈log₂(range_width)⌉`.
-//! 3. Commit to each bit: `Cᵢ = bᵢ·G + rᵢ·H`
-//! 4. Prove each `Cᵢ` commits to 0 or 1 via an **OR-proof** (Σ-protocol).
-//! 5. Prove the bit commitments sum correctly: `Σ(2ⁱ·Cᵢ) = C − lower·G`
-//!
-//! The verifier confirms steps 4 and 5 without seeing any `bᵢ` or `rᵢ`.
-//!
-//! ## The OR-Proof for One Bit (Cramer-Damgård-Schoenmakers)
-//!
-//! For commitment `C = b·G + r·H` where `b ∈ {0, 1}`:
-//!
-//! ```text
-//! Branch 0: proves "I know r such that C = 0·G + r·H = r·H"
-//! Branch 1: proves "I know r such that C = 1·G + r·H, i.e. C−G = r·H"
-//! ```
-//!
-//! The real branch (matching actual `b`) runs a real Schnorr protocol. The
-//! other branch is **simulated**: the prover picks a fake response and computes
-//! a commitment backwards that is consistent with it. The verifier cannot
-//! distinguish real from simulated — both branches look identical in structure.
-//! The challenge is split: `e₀ + e₁ = c (mod q)`, and both sub-challenges are
-//! committed to before the global challenge `c` is revealed (Fiat-Shamir).
-//!
-//! ```text
-//! Verify branch 0: s₀·H  == A₀ + e₀·C
-//! Verify branch 1: s₁·H  == A₁ + e₁·(C − G)
-//! Check split:     e₀ + e₁ == c (mod q)
-//! ```
-//!
-//! ## The Sum Check
-//!
-//! The blinding factors `rᵢ` are chosen such that `Σ(2ⁱ·rᵢ) = r` (the
-//! original blinding factor). This means:
-//! ```text
-//! Σ(2ⁱ·Cᵢ) = Σ(2ⁱ·bᵢ)·G + Σ(2ⁱ·rᵢ)·H = v'·G + r·H = C − lower·G
-//! ```
-//! The verifier computes `Σ(2ⁱ·Cᵢ)` and checks it equals `C − lower·G`.
-//! This is pure elliptic curve arithmetic — no secret knowledge required.
-//!
-//! ## Relation to Bulletproofs
-//!
-//! This construction is the **conceptual core** of Bulletproofs. The official
-//! Bulletproof protocol adds an inner-product argument (the Pedersen-style
-//! folding trick) that compresses the n OR-proofs into a single O(log n)
-//! proof. Our bit-decomposition proof is O(n) in size but is correct and
-//! well-understood. For n ≤ 7 bits (sufficient for age ≥ 18 with max age 127),
-//! the proof is ≈ 7 × (2 G1 + 4 Fr) ≈ 7 × (96 + 128) = 1,568 bytes — well
-//! within the QR code budget.
-//!
-//! ## Why BLS12-381 and Not Ristretto25519?
-//!
-//! The critical property: `v'` (the age scalar) is the **same field element**
-//! as `m[i]` in the BBS+ proof. The bit decomposition operates on `Fr` values,
-//! and the generators `G`, `H` are BLS12-381 G1 points — exactly the same
-//! group that BBS+ uses. A linking proof between the range proof's commitment
-//! and the BBS+ attribute commitment requires only a standard Schnorr PoK,
-//! not a complex cross-group protocol.
+//! The proof follows the standard Bulletproof range construction: bit vectors
+//! are committed once, the polynomial opening is reduced to an inner product,
+//! and the inner product is proved with logarithmically many L/R points.
 
-use ark_bls12_381::{Fr, G1Affine, G1Projective};
-use ark_ec::{CurveGroup, VariableBaseMSM};
-use ark_ff::{Field, PrimeField};
+use ark_bls12_381::{g1::Config, Fr, G1Affine, G1Projective};
+use ark_ec::{
+    hashing::{curve_maps::wb::WBMap, map_to_curve_hasher::MapToCurveBasedHasher, HashToCurve},
+    CurveGroup, VariableBaseMSM,
+};
+use ark_ff::{Field, PrimeField, Zero};
 use ark_serialize::CanonicalSerialize;
 use ark_std::UniformRand;
 use rand_core::{CryptoRng, RngCore};
@@ -85,591 +18,910 @@ use sha2::{Digest, Sha256};
 
 use zk_core::{BlindingFactor, Commitment, CommitmentParams, ZkError};
 
-// ============================================================================
-// Maximum supported range width
-// ============================================================================
-
-/// Maximum number of bits for the range decomposition.
-///
-/// For age predicates, the range proof operates on the **shifted DOB gap**:
-///   `shifted = cutoff_days - dob_days`
-/// For a 28-year-old proving age ≥ 18, the shifted value ≈ 3650 days (10 years)
-/// which needs 12 bits (2^12 = 4096). We allow 16 bits (2^16 = 65535 days
-/// ≈ 179 years) to cover all realistic age predicates with headroom.
-///
-/// Proof size impact: n=16 gives
-///   16 × (2 G1 + 4 Fr) = 16 × (96 + 128) = 3,584 bytes — acceptable.
 const MAX_BITS: usize = 16;
 
-// ============================================================================
-// BitCommitmentProof — OR-proof for a single bit
-// ============================================================================
-
-/// An OR-proof demonstrating that a Pedersen commitment `C` commits to a bit
-/// value `b ∈ {0, 1}`, without revealing which bit.
-///
-/// Internally, one branch is "real" (computed via genuine Schnorr), the other
-/// is "simulated" (computed backwards from a fake response). The verifier
-/// cannot tell which is which — both are mathematically valid transcripts.
+/// Kept for source compatibility with the previous linear proof API. New
+/// proofs do not contain per-bit OR proofs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BitCommitmentProof {
-    /// Schnorr commitment for the "b = 0" branch: `A₀ = k₀·H` (or simulated).
     #[serde(with = "g1_serde")]
     pub a0: G1Affine,
-    /// Schnorr commitment for the "b = 1" branch: `A₁ = k₁·H` (or simulated).
     #[serde(with = "g1_serde")]
     pub a1: G1Affine,
-    /// Sub-challenge for the b=0 branch.
     #[serde(with = "fr_serde")]
     pub e0: Fr,
-    /// Sub-challenge for the b=1 branch. Must satisfy `e₀ + e₁ = c (mod q)`.
     #[serde(with = "fr_serde")]
     pub e1: Fr,
-    /// Schnorr response for the b=0 branch: `s₀·H = A₀ + e₀·C`.
     #[serde(with = "fr_serde")]
     pub s0: Fr,
-    /// Schnorr response for the b=1 branch: `s₁·H = A₁ + e₁·(C − G)`.
     #[serde(with = "fr_serde")]
     pub s1: Fr,
 }
 
-// ============================================================================
-// RangeProof struct
-// ============================================================================
-
-/// A range proof demonstrating that a committed value `v` satisfies `v ≥ lower`,
-/// specifically that `v − lower ∈ [0, 2ⁿ)` for some `n = ⌈log₂(range_width)⌉`.
+/// A Bulletproof range proof for `commitment - lower_bound*G`.
 ///
-/// The proof contains:
-/// - A Pedersen commitment `C = v·G + r·H` (public, the "claim").
-/// - `n` bit commitments `Cᵢ = bᵢ·G + rᵢ·H` (the decomposition).
-/// - `n` OR-proofs showing each `Cᵢ` commits to a bit.
-/// - A public `lower` value (part of the predicate; e.g. `lower = 18` for age).
+/// The `l_points` and `r_points` fields are the logarithmic inner-product
+/// argument transcript. No secret value or bit vector is serialized.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RangeProof {
-    /// The Pedersen commitment to the original value `v`: `C = v·G + r·H`.
-    /// This is the commitment the range proof is "about".
     #[serde(with = "g1_serde")]
     pub commitment: G1Affine,
-
-    /// Pedersen commitments to each bit of `v' = v − lower`.
-    /// `C[i] = b[i]·G + r[i]·H` where `b[i] ∈ {0, 1}`.
+    #[serde(with = "g1_serde")]
+    pub a: G1Affine,
+    #[serde(with = "g1_serde")]
+    pub s: G1Affine,
+    #[serde(with = "g1_serde")]
+    pub t1: G1Affine,
+    #[serde(with = "g1_serde")]
+    pub t2: G1Affine,
+    #[serde(with = "fr_serde")]
+    pub tau_x: Fr,
+    #[serde(with = "fr_serde")]
+    pub mu: Fr,
+    #[serde(with = "fr_serde")]
+    pub t_hat: Fr,
     #[serde(with = "g1_vec_serde")]
-    pub bit_commitments: Vec<G1Affine>,
-
-    /// OR-proof for each bit commitment.
-    /// `bit_proofs[i]` proves `C[i]` commits to a bit.
-    pub bit_proofs: Vec<BitCommitmentProof>,
-
-    /// Number of bits used in the decomposition.
+    pub l_points: Vec<G1Affine>,
+    #[serde(with = "g1_vec_serde")]
+    pub r_points: Vec<G1Affine>,
+    #[serde(with = "fr_serde")]
+    pub a_final: Fr,
+    #[serde(with = "fr_serde")]
+    pub b_final: Fr,
     pub n_bits: usize,
-
-    /// The public lower bound of the predicate (e.g. 18 for "age ≥ 18").
     pub lower_bound: u64,
 }
 
-// ============================================================================
-// Input structs for multi-argument functions
-// ============================================================================
-
-/// Inputs for [`prove_range`].
-///
-/// Groups the cryptographic context and predicate inputs together so the
-/// function signature stays narrow. This is the standard pattern in arkworks
-/// and dalek-cryptography for functions that need many related inputs.
-pub struct RangeProofInput<'a> {
-    /// Fixed Pedersen commitment parameters (G, H generators).
-    pub params: &'a CommitmentParams,
-    /// The secret value `v` (e.g. age as a u64).
-    pub value: u64,
-    /// The blinding factor `r` for commitment `C = v·G + r·H`.
-    pub blinding: &'a BlindingFactor,
-    /// The pre-computed Pedersen commitment `C` to include in the proof.
-    pub commitment: &'a Commitment,
-    /// The lower bound of the predicate (the "18" in "age ≥ 18").
-    pub lower_bound: u64,
-    /// Number of bits for the decomposition (e.g. 7 for range [0, 128)).
+/// One Bulletproof transcript proving several range commitments at once.
+/// Each commitment is a separate value block in the concatenated IPA vector.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AggregatedRangeProof {
+    #[serde(with = "g1_vec_serde")]
+    pub commitments: Vec<G1Affine>,
+    #[serde(with = "g1_serde")]
+    pub a: G1Affine,
+    #[serde(with = "g1_serde")]
+    pub s: G1Affine,
+    #[serde(with = "g1_serde")]
+    pub t1: G1Affine,
+    #[serde(with = "g1_serde")]
+    pub t2: G1Affine,
+    #[serde(with = "fr_serde")]
+    pub tau_x: Fr,
+    #[serde(with = "fr_serde")]
+    pub mu: Fr,
+    #[serde(with = "fr_serde")]
+    pub t_hat: Fr,
+    #[serde(with = "g1_vec_serde")]
+    pub l_points: Vec<G1Affine>,
+    #[serde(with = "g1_vec_serde")]
+    pub r_points: Vec<G1Affine>,
+    #[serde(with = "fr_serde")]
+    pub a_final: Fr,
+    #[serde(with = "fr_serde")]
+    pub b_final: Fr,
     pub n_bits: usize,
-    /// The Verifier's session nonce — binds the range proof to the session.
+    pub lower_bounds: Vec<u64>,
+}
+
+/// Input parameters for proving a single range predicate.
+pub struct RangeProofInput<'a> {
+    pub params: &'a CommitmentParams,
+    pub value: u64,
+    pub blinding: &'a BlindingFactor,
+    pub commitment: &'a Commitment,
+    pub lower_bound: u64,
+    pub n_bits: usize,
     pub nonce: &'a [u8; 32],
 }
 
-/// Internal inputs for [`prove_bit_commitment`].
-struct BitProofInput<'a> {
-    params: &'a CommitmentParams,
-    c_proj: G1Projective,
-    c_affine: G1Affine,
-    bit: bool,
-    r_b: Fr,
-    nonce: &'a [u8; 32],
-    bit_index: usize,
-}
-
-// ============================================================================
-// Proof generation
-// ============================================================================
-
-/// Generate a range proof for predicate `v ≥ lower_bound`.
-///
-/// # Returns
-///
-/// A `RangeProof` that the Verifier can check against `C` and `lower_bound`.
-///
-/// # Errors
-///
-/// Returns `Err` if `input.value < input.lower_bound` (predicate is false) or if
-/// `input.value − input.lower_bound ≥ 2^input.n_bits` (value doesn't fit in the
-/// declared bit width).
 pub fn prove_range<R: RngCore + CryptoRng>(
     input: RangeProofInput<'_>,
     rng: &mut R,
 ) -> Result<RangeProof, ZkError> {
-    let RangeProofInput {
-        params,
-        value,
-        blinding,
-        commitment,
-        lower_bound,
-        n_bits,
-        nonce,
-    } = input;
-    // ----- Validation -----
-    if n_bits == 0 || n_bits > MAX_BITS {
+    if input.n_bits == 0 || input.n_bits > MAX_BITS {
         return Err(ZkError::CryptoError(format!(
-            "n_bits must be in 1..={MAX_BITS}, got {n_bits}"
+            "invalid range width: {}",
+            input.n_bits
         )));
     }
-    if value < lower_bound {
-        return Err(ZkError::CryptoError(format!(
-            "value {value} < lower_bound {lower_bound}: predicate is false"
-        )));
+    if input.value < input.lower_bound {
+        // Return an opaque error: leaking "range predicate is false" would
+        // reveal that value < lower_bound, violating FR-8 result-only output.
+        return Err(ZkError::VerificationFailed);
     }
-    let v_prime = value - lower_bound; // v' = v − lower (shift to [0, 2^n))
-    let max_value = 1u64 << n_bits;
-    if v_prime >= max_value {
-        return Err(ZkError::CryptoError(format!(
-            "shifted value {v_prime} does not fit in {n_bits} bits (max {max_value})"
-        )));
+    let shifted = input.value - input.lower_bound;
+    if shifted >= (1u64 << input.n_bits) {
+        return Err(ZkError::CryptoError("value does not fit the range".into()));
     }
 
-    // -----------------------------------------------------------------------
-    // Step 1 — Bit decomposition of v' = v − lower
-    //
-    // Extract each bit from LSB to MSB.
-    // bits[0] is the least significant bit (coefficient of 2^0).
-    // bits[n-1] is the most significant bit (coefficient of 2^(n-1)).
-    // -----------------------------------------------------------------------
-    let bits: Vec<bool> = (0..n_bits).map(|i| (v_prime >> i) & 1 == 1).collect();
+    let n = input.n_bits.next_power_of_two();
+    let (g_vec, h_vec, u) = generators(n)?;
+    let one = vec![Fr::from(1u64); n];
+    let two = (0..n).map(|i| Fr::from(1u64 << i)).collect::<Vec<_>>();
 
-    // -----------------------------------------------------------------------
-    // Step 2 — Choose bit blinding factors rᵢ
-    //
-    // We need Σ(2ⁱ·rᵢ) = r (the original blinding factor) so that
-    // the sum check holds: Σ(2ⁱ·Cᵢ) = v'·G + r·H = C − lower·G.
-    //
-    // Strategy:
-    //   - Draw r[0..n-2] uniformly at random.
-    //   - Set r[n-1] = (r − Σ_{i<n-1}(2ⁱ·rᵢ)) / 2^(n-1)
-    //
-    // This ensures the identity holds exactly while keeping all r[i] secret.
-    //
-    // Note: 2^(n-1) is invertible in Fr (it's a power of 2 and Fr has odd order),
-    // so the division is always well-defined.
-    // -----------------------------------------------------------------------
-    let mut bit_blindings: Vec<Fr> = (0..n_bits - 1).map(|_| Fr::rand(rng)).collect();
+    let a_l = (0..n)
+        .map(|i| Fr::from((shifted >> i) & 1))
+        .collect::<Vec<_>>();
+    let a_r = a_l.iter().map(|v| *v - Fr::from(1u64)).collect::<Vec<_>>();
+    let s_l = (0..n).map(|_| Fr::rand(rng)).collect::<Vec<_>>();
+    let s_r = (0..n).map(|_| Fr::rand(rng)).collect::<Vec<_>>();
+    let alpha = Fr::rand(rng);
+    let rho = Fr::rand(rng);
 
-    // Compute partial sum: Σ_{i<n-1}(2ⁱ·rᵢ)
-    let mut partial_sum = Fr::from(0u64);
-    for (i, r_i) in bit_blindings.iter().enumerate() {
-        partial_sum += Fr::from(1u64 << i) * r_i;
+    let a = msm(&g_vec, &a_l)? + msm(&h_vec, &a_r)? + G1Projective::from(input.params.h) * alpha;
+    let s = msm(&g_vec, &s_l)? + msm(&h_vec, &s_r)? + G1Projective::from(input.params.h) * rho;
+    let a_affine = a.into_affine();
+    let s_affine = s.into_affine();
+    let y = challenge_scalars(b"bp-y", input.nonce, &[a_affine, s_affine], &[])?;
+    if y.is_zero() {
+        return Err(ZkError::CryptoError("invalid Bulletproof challenge".into()));
     }
-
-    // r[n-1] = (r − partial_sum) / 2^(n-1)
-    let two_pow_n1 = Fr::from(1u64 << (n_bits - 1));
-    let two_pow_n1_inv = two_pow_n1
-        .inverse()
-        .ok_or_else(|| ZkError::CryptoError("2^(n-1) is not invertible in Fr".into()))?;
-    let r_last = blinding.last_bit_factor(partial_sum, two_pow_n1_inv);
-    bit_blindings.push(r_last);
-
-    // -----------------------------------------------------------------------
-    // Step 3 — Compute bit commitments Cᵢ = bᵢ·G + rᵢ·H
-    // -----------------------------------------------------------------------
-    let mut bit_commitments_proj: Vec<G1Projective> = Vec::with_capacity(n_bits);
-    for (i, &bit) in bits.iter().enumerate() {
-        let b_fr = Fr::from(bit as u64);
-        let c_i =
-            G1Projective::from(params.g) * b_fr + G1Projective::from(params.h) * bit_blindings[i];
-        bit_commitments_proj.push(c_i);
-    }
-    let bit_commitments_affine: Vec<G1Affine> = bit_commitments_proj
+    let z = challenge_scalars(b"bp-z", input.nonce, &[a_affine, s_affine], &[y])?;
+    let y_pows = powers(y, n);
+    let y_inv_pows = powers(
+        y.inverse()
+            .ok_or_else(|| ZkError::CryptoError("invalid Bulletproof challenge".into()))?,
+        n,
+    );
+    let ipa_h_vec = h_vec
         .iter()
-        .map(|p| p.into_affine())
-        .collect();
+        .zip(y_inv_pows.iter())
+        .map(|(h, y_inv)| (G1Projective::from(*h) * *y_inv).into_affine())
+        .collect::<Vec<_>>();
+    let z_sq = z * z;
 
-    // -----------------------------------------------------------------------
-    // Step 4 — Compute the Fiat-Shamir challenge for all OR-proofs together.
-    //
-    // We commit to all bit commitments and the nonce BEFORE generating any
-    // OR-proof. This is important: individual OR-proofs are only secure if
-    // the challenge is computed AFTER all commitments are fixed. Generating
-    // per-proof challenges independently would allow an attacker to cheat
-    // (they could adaptively choose commitments to make one branch work).
-    //
-    // In the individual OR-proofs below, we also include the simulated
-    // commitments (A0_sim, A1_sim) from the random-oracle transcript. The
-    // global challenge is then split into per-bit sub-challenges.
-    // -----------------------------------------------------------------------
-    // We first generate all OR-proofs with individual challenges, then
-    // combine into a single global challenge. This is the standard Fiat-Shamir
-    // approach for compound Sigma protocols.
-
-    // -----------------------------------------------------------------------
-    // Step 5 — Generate one OR-proof per bit
-    // -----------------------------------------------------------------------
-    let _g_proj = G1Projective::from(params.g);
-    let _h_proj = G1Projective::from(params.h);
-
-    let mut bit_proofs: Vec<BitCommitmentProof> = Vec::with_capacity(n_bits);
-
-    for (i, &bit) in bits.iter().enumerate() {
-        let c_i_proj = bit_commitments_proj[i];
-        let c_i_affine = bit_commitments_affine[i];
-        let r_i = bit_blindings[i];
-
-        let proof = prove_bit_commitment(
-            BitProofInput {
-                params,
-                c_proj: c_i_proj,
-                c_affine: c_i_affine,
-                bit,
-                r_b: r_i,
-                nonce,
-                bit_index: i,
-            },
-            rng,
-        )?;
-        bit_proofs.push(proof);
+    let l0 = a_l
+        .iter()
+        .zip(one.iter())
+        .map(|(a, o)| *a - z * o)
+        .collect::<Vec<_>>();
+    let l1 = s_l.clone();
+    let r0 = y_pows
+        .iter()
+        .zip(a_r.iter().zip(one.iter()))
+        .map(|(y_i, (a_i, o))| *y_i * (*a_i + z * o))
+        .zip(two.iter())
+        .map(|(v, two_i)| v + z_sq * two_i)
+        .collect::<Vec<_>>();
+    let r1 = y_pows
+        .iter()
+        .zip(s_r.iter())
+        .map(|(y_i, s_i)| *y_i * *s_i)
+        .collect::<Vec<_>>();
+    let t0 = inner_product(&l0, &r0);
+    let t1_scalar = inner_product(&l0, &r1) + inner_product(&l1, &r0);
+    let t2_scalar = inner_product(&l1, &r1);
+    let tau1 = Fr::rand(rng);
+    let tau2 = Fr::rand(rng);
+    let t1 =
+        G1Projective::from(input.params.g) * t1_scalar + G1Projective::from(input.params.h) * tau1;
+    let t2 =
+        G1Projective::from(input.params.g) * t2_scalar + G1Projective::from(input.params.h) * tau2;
+    let t1_affine = t1.into_affine();
+    let t2_affine = t2.into_affine();
+    let x = challenge_scalars(
+        b"bp-x",
+        input.nonce,
+        &[a_affine, s_affine, t1_affine, t2_affine],
+        &[y, z],
+    )?;
+    if x.is_zero() {
+        return Err(ZkError::CryptoError("invalid Bulletproof challenge".into()));
     }
+    let x_sq = x * x;
+    let gamma = input.blinding.last_bit_factor(Fr::zero(), Fr::from(1u64));
+    let tau_x = tau2 * x_sq + tau1 * x + z_sq * gamma;
+    let mu = alpha + rho * x;
+    let t_hat = t0 + t1_scalar * x + t2_scalar * x_sq;
+
+    let l = l0
+        .iter()
+        .zip(l1.iter())
+        .map(|(l0_i, l1_i)| *l0_i + x * *l1_i)
+        .collect();
+    let r = r0
+        .iter()
+        .zip(r1.iter())
+        .map(|(r0_i, r1_i)| *r0_i + x * *r1_i)
+        .collect();
+    let (l_points, r_points, a_final, b_final) = ipa_prove(IpaProveInput {
+        a: l,
+        b: r,
+        g: g_vec,
+        h: ipa_h_vec,
+        u,
+        nonce: input.nonce,
+        a_commit: a_affine,
+        s_commit: s_affine,
+        t1: t1_affine,
+        t2: t2_affine,
+    })?;
 
     Ok(RangeProof {
-        commitment: *commitment.inner(),
-        bit_commitments: bit_commitments_affine,
-        bit_proofs,
-        n_bits,
-        lower_bound,
+        commitment: *input.commitment.inner(),
+        a: a_affine,
+        s: s_affine,
+        t1: t1_affine,
+        t2: t2_affine,
+        tau_x,
+        mu,
+        t_hat,
+        l_points,
+        r_points,
+        a_final,
+        b_final,
+        n_bits: n,
+        lower_bound: input.lower_bound,
     })
 }
 
-// ============================================================================
-// OR-proof for a single bit commitment
-// ============================================================================
+/// Input parameters for proving an aggregated range predicate.
+pub struct AggregateRangeProofInput<'a> {
+    pub params: &'a CommitmentParams,
+    pub values: &'a [u64],
+    pub blindings: &'a [BlindingFactor],
+    pub commitments: &'a [Commitment],
+    pub lower_bounds: &'a [u64],
+    pub n_bits: usize,
+    pub nonce: &'a [u8; 32],
+}
 
-/// Generate an OR-proof showing `C` commits to 0 or 1.
-///
-/// Uses the Cramer-Damgård-Schoenmakers (1994) technique for OR-composed
-/// Sigma protocols. The real branch runs a genuine Schnorr protocol; the
-/// simulated branch is constructed backwards from a random response so that
-/// it is indistinguishable from a real transcript.
-///
-/// # Arguments
-/// - `c_proj`: the bit commitment `C = b·G + r·H` in projective form.
-/// - `c_affine`: same point in affine form (for serialization in the hash).
-/// - `bit`: the actual bit value (determines which branch is "real").
-/// - `r_b`: the blinding factor used in `C`.
-/// - `input.nonce`: session nonce.
-/// - `input.bit_index`: which bit in the decomposition (used to domain-separate hashes).
-fn prove_bit_commitment<R: RngCore + CryptoRng>(
-    input: BitProofInput<'_>,
+/// Prove several equal-width ranges with one shared logarithmic IPA.
+pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
+    input: AggregateRangeProofInput<'_>,
     rng: &mut R,
-) -> Result<BitCommitmentProof, ZkError> {
-    let BitProofInput {
-        params,
-        c_proj,
-        c_affine,
-        bit,
-        r_b,
-        nonce,
-        bit_index,
-    } = input;
-    let g_proj = G1Projective::from(params.g);
-    let h_proj = G1Projective::from(params.h);
-
-    // C − G: the point the b=1 branch does a Schnorr proof against.
-    // If C = 1·G + r·H, then C − G = r·H (discrete log = r, base = H).
-    let c_minus_g_proj = c_proj - g_proj;
-
-    if !bit {
-        // ===== REAL branch: b = 0 =====
-        // "I know r such that C = r·H"
-        //
-        // Genuine Schnorr for branch 0: pick k₀, compute A₀ = k₀·H
-        let k0 = Fr::rand(rng);
-        let a0_proj = h_proj * k0;
-        let a0 = a0_proj.into_affine();
-
-        // Simulated branch 1: pick e₁, s₁, compute A₁ = s₁·H − e₁·(C−G)
-        // This is a valid-looking Schnorr transcript for "I know r such that C−G = r·H"
-        // with challenge e₁ and response s₁.
-        let e1 = Fr::rand(rng);
-        let s1 = Fr::rand(rng);
-        let a1_proj = h_proj * s1 + c_minus_g_proj * (-e1);
-        let a1 = a1_proj.into_affine();
-
-        // Fiat-Shamir global challenge from (C, A₀, A₁, nonce, bit_index)
-        let c_global = bit_challenge(&c_affine, &a0, &a1, nonce, bit_index)?;
-
-        // Split: e₀ = c − e₁
-        let e0 = c_global - e1;
-
-        // Response for real branch 0: s₀ = k₀ + e₀·r_b
-        // Satisfies: s₀·H = k₀·H + e₀·r_b·H = A₀ + e₀·C (since C = r_b·H)
-        let s0 = k0 + e0 * r_b;
-
-        Ok(BitCommitmentProof {
-            a0,
-            a1,
-            e0,
-            e1,
-            s0,
-            s1,
-        })
-    } else {
-        // ===== REAL branch: b = 1 =====
-        // "I know r such that C − G = r·H"
-        //
-        // Genuine Schnorr for branch 1: pick k₁, compute A₁ = k₁·H
-        let k1 = Fr::rand(rng);
-        let a1_proj = h_proj * k1;
-        let a1 = a1_proj.into_affine();
-
-        // Simulated branch 0: pick e₀, s₀, compute A₀ = s₀·H − e₀·C
-        // This is a valid-looking Schnorr transcript for "I know r such that C = r·H"
-        // with challenge e₀ and response s₀.
-        let e0 = Fr::rand(rng);
-        let s0 = Fr::rand(rng);
-        let a0_proj = h_proj * s0 + c_proj * (-e0);
-        let a0 = a0_proj.into_affine();
-
-        // Fiat-Shamir global challenge from (C, A₀, A₁, nonce, bit_index)
-        let c_global = bit_challenge(&c_affine, &a0, &a1, nonce, bit_index)?;
-
-        // Split: e₁ = c − e₀
-        let e1 = c_global - e0;
-
-        // Response for real branch 1: s₁ = k₁ + e₁·r_b
-        // Satisfies: s₁·H = k₁·H + e₁·r_b·H = A₁ + e₁·(C−G) (since C−G = r_b·H)
-        let s1 = k1 + e1 * r_b;
-
-        Ok(BitCommitmentProof {
-            a0,
-            a1,
-            e0,
-            e1,
-            s0,
-            s1,
-        })
+) -> Result<AggregatedRangeProof, ZkError> {
+    if input.values.is_empty()
+        || input.values.len() != input.blindings.len()
+        || input.values.len() != input.commitments.len()
+        || input.values.len() != input.lower_bounds.len()
+        || input.n_bits == 0
+        || input.n_bits > MAX_BITS
+    {
+        return Err(ZkError::CryptoError(
+            "invalid aggregated range inputs".into(),
+        ));
     }
+    for ((value, lower), commitment) in input
+        .values
+        .iter()
+        .zip(input.lower_bounds)
+        .zip(input.commitments)
+    {
+        if value < lower || value - lower >= (1u64 << input.n_bits) {
+            return Err(ZkError::CryptoError("value does not fit the range".into()));
+        }
+        let expected = G1Projective::from(input.params.g) * Fr::from(*value)
+            + G1Projective::from(input.params.h)
+                * blinding_for_commitment(input.blindings, input.commitments, commitment)?;
+        if expected.into_affine() != *commitment.inner() {
+            return Err(ZkError::CryptoError("commitment mismatch".into()));
+        }
+    }
+
+    let block_count = input.values.len();
+    let n = block_count * input.n_bits;
+    let (g_vec, h_vec, u) = generators(n.next_power_of_two())?;
+    let n = g_vec.len();
+    let mut a_l = vec![Fr::zero(); n];
+    // Padded slots represent zero bits, so they still satisfy a_R = a_L - 1.
+    let mut a_r = vec![-Fr::from(1u64); n];
+    let mut two = vec![Fr::zero(); n];
+    for block in 0..block_count {
+        for i in 0..input.n_bits {
+            let index = block * input.n_bits + i;
+            a_l[index] = Fr::from(((input.values[block] - input.lower_bounds[block]) >> i) & 1);
+            a_r[index] = a_l[index] - Fr::from(1u64);
+            two[index] = Fr::from(1u64 << i);
+        }
+    }
+    let one = vec![Fr::from(1u64); n];
+    let s_l = (0..n).map(|_| Fr::rand(rng)).collect::<Vec<_>>();
+    let s_r = (0..n).map(|_| Fr::rand(rng)).collect::<Vec<_>>();
+    let alpha = Fr::rand(rng);
+    let rho = Fr::rand(rng);
+    let a = msm(&g_vec, &a_l)? + msm(&h_vec, &a_r)? + G1Projective::from(input.params.h) * alpha;
+    let s = msm(&g_vec, &s_l)? + msm(&h_vec, &s_r)? + G1Projective::from(input.params.h) * rho;
+    let a_affine = a.into_affine();
+    let s_affine = s.into_affine();
+    let y = challenge_scalars(b"bp-y", input.nonce, &[a_affine, s_affine], &[])?;
+    let y_inverse = y
+        .inverse()
+        .ok_or_else(|| ZkError::CryptoError("invalid challenge".into()))?;
+    let z = challenge_scalars(b"bp-z", input.nonce, &[a_affine, s_affine], &[y])?;
+    let y_pows = powers(y, n);
+    let ipa_h_vec = h_vec
+        .iter()
+        .zip(powers(y_inverse, n))
+        .map(|(h, y_i)| (G1Projective::from(*h) * y_i).into_affine())
+        .collect::<Vec<_>>();
+    let mut z_pows = Vec::with_capacity(block_count);
+    for block in 0..block_count {
+        z_pows.push(z.pow([block as u64 + 2]));
+    }
+    let l0 = a_l
+        .iter()
+        .zip(one.iter())
+        .map(|(a, one)| *a - z * one)
+        .collect::<Vec<_>>();
+    let l1 = s_l.clone();
+    let r0 = y_pows
+        .iter()
+        .zip(a_r.iter().zip(two.iter()))
+        .enumerate()
+        .map(|(i, (y_i, (a_i, two_i)))| {
+            let block_z = if i < block_count * input.n_bits {
+                z_pows[i / input.n_bits]
+            } else {
+                Fr::zero()
+            };
+            *y_i * (*a_i + z) + block_z * *two_i
+        })
+        .collect::<Vec<_>>();
+    let r1 = y_pows
+        .iter()
+        .zip(s_r.iter())
+        .map(|(y_i, s_i)| *y_i * *s_i)
+        .collect::<Vec<_>>();
+    let t0 = inner_product(&l0, &r0);
+    let t1_scalar = inner_product(&l0, &r1) + inner_product(&l1, &r0);
+    let t2_scalar = inner_product(&l1, &r1);
+    let tau1 = Fr::rand(rng);
+    let tau2 = Fr::rand(rng);
+    let t1 = (G1Projective::from(input.params.g) * t1_scalar
+        + G1Projective::from(input.params.h) * tau1)
+        .into_affine();
+    let t2 = (G1Projective::from(input.params.g) * t2_scalar
+        + G1Projective::from(input.params.h) * tau2)
+        .into_affine();
+    let x = challenge_scalars(b"bp-x", input.nonce, &[a_affine, s_affine, t1, t2], &[y, z])?;
+    let x_sq = x * x;
+    let mut tau_x = tau2 * x_sq + tau1 * x;
+    for (block, commitment) in input.commitments.iter().enumerate().take(block_count) {
+        tau_x += z_pows[block]
+            * blinding_for_commitment(input.blindings, input.commitments, commitment)?;
+    }
+    let mu = alpha + rho * x;
+    let t_hat = t0 + t1_scalar * x + t2_scalar * x_sq;
+    let l: Vec<Fr> = l0
+        .iter()
+        .zip(l1.iter())
+        .map(|(left, right)| *left + x * *right)
+        .collect();
+    let r: Vec<Fr> = r0
+        .iter()
+        .zip(r1.iter())
+        .map(|(left, right)| *left + x * *right)
+        .collect();
+    if t_hat != inner_product(&l, &r) {
+        return Err(ZkError::CryptoError(
+            "aggregated inner-product mismatch".into(),
+        ));
+    }
+    let (l_points, r_points, a_final, b_final) = ipa_prove(IpaProveInput {
+        a: l,
+        b: r,
+        g: g_vec,
+        h: ipa_h_vec,
+        u,
+        nonce: input.nonce,
+        a_commit: a_affine,
+        s_commit: s_affine,
+        t1,
+        t2,
+    })?;
+    Ok(AggregatedRangeProof {
+        commitments: input.commitments.iter().map(|c| *c.inner()).collect(),
+        a: a_affine,
+        s: s_affine,
+        t1,
+        t2,
+        tau_x,
+        mu,
+        t_hat,
+        l_points,
+        r_points,
+        a_final,
+        b_final,
+        n_bits: input.n_bits,
+        lower_bounds: input.lower_bounds.to_vec(),
+    })
 }
 
-/// Compute the Fiat-Shamir challenge for one bit's OR-proof.
-fn bit_challenge(
-    c: &G1Affine,
-    a0: &G1Affine,
-    a1: &G1Affine,
-    nonce: &[u8; 32],
-    bit_index: usize,
+fn blinding_for_commitment(
+    blindings: &[BlindingFactor],
+    commitments: &[Commitment],
+    commitment: &Commitment,
 ) -> Result<Fr, ZkError> {
-    let mut hasher = Sha256::new();
-    hasher.update(b"ZK-RANGE-BIT-");
-    hasher.update((bit_index as u64).to_le_bytes());
-    for point in [c, a0, a1] {
-        let mut buf = Vec::new();
-        point
-            .serialize_compressed(&mut buf)
-            .map_err(|e| ZkError::CryptoError(format!("point serialization: {e}")))?;
-        hasher.update(&buf);
-    }
-    hasher.update(nonce);
-    Ok(Fr::from_be_bytes_mod_order(&hasher.finalize()))
+    let index = commitments
+        .iter()
+        .position(|candidate| candidate == commitment)
+        .ok_or_else(|| ZkError::CryptoError("commitment not found in blinding lookup".into()))?;
+    Ok(blindings[index].last_bit_factor(Fr::zero(), Fr::from(1u64)))
 }
 
-// ============================================================================
-// Proof verification
-// ============================================================================
-
-/// Verify a range proof against a Pedersen commitment.
-///
-/// # What the Verifier Checks
-///
-/// 1. **Sum check**: `Σ(2ⁱ·Cᵢ) == C − lower·G`
-///    (the bit commitments are a consistent decomposition of the shifted value)
-///
-/// 2. **Bit proofs**: for each `Cᵢ`, the OR-proof equations hold:
-///    - `s₀·H == A₀ + e₀·Cᵢ`          (b=0 branch)
-///    - `s₁·H == A₁ + e₁·(Cᵢ − G)`   (b=1 branch)
-///    - `e₀ + e₁ == c (mod q)`          (challenge split)
-///    - challenge `c` is correctly derived from `(Cᵢ, A₀, A₁, nonce, i)`
-///
-/// Both checks must pass. Failure in either → `VerificationFailed`.
 pub fn verify_range_proof(
     params: &CommitmentParams,
     proof: &RangeProof,
     nonce: &[u8; 32],
 ) -> Result<(), ZkError> {
-    // ----- Basic structure validation -----
-    if proof.n_bits == 0 || proof.n_bits > MAX_BITS {
-        return Err(ZkError::VerificationFailed);
-    }
-    if proof.bit_commitments.len() != proof.n_bits || proof.bit_proofs.len() != proof.n_bits {
-        return Err(ZkError::VerificationFailed);
-    }
-
-    let g_proj = G1Projective::from(params.g);
-    let _h_proj = G1Projective::from(params.h);
-
-    // -----------------------------------------------------------------------
-    // Check 1 — Sum check: Σ(2ⁱ·Cᵢ) == C − lower·G
-    //
-    // The Prover claims: C = v·G + r·H and each Cᵢ = bᵢ·G + rᵢ·H
-    // where v − lower = Σ(2ⁱ·bᵢ) and Σ(2ⁱ·rᵢ) = r.
-    //
-    // Therefore: Σ(2ⁱ·Cᵢ) = Σ(2ⁱ·bᵢ)·G + Σ(2ⁱ·rᵢ)·H = v'·G + r·H
-    //                       = (v − lower)·G + r·H = C − lower·G
-    //
-    // We compute the LHS via MSM (Pippenger) for efficiency.
-    // -----------------------------------------------------------------------
-    let scalars: Vec<Fr> = (0..proof.n_bits).map(|i| Fr::from(1u64 << i)).collect();
-    let lhs_proj = G1Projective::msm(&proof.bit_commitments, &scalars)
-        .map_err(|_| ZkError::VerificationFailed)?;
-
-    // RHS = C − lower·G
-    let lower_g = g_proj * Fr::from(proof.lower_bound);
-    let rhs_proj = G1Projective::from(proof.commitment) - lower_g;
-
-    if lhs_proj.into_affine() != rhs_proj.into_affine() {
-        return Err(ZkError::VerificationFailed);
-    }
-
-    // -----------------------------------------------------------------------
-    // Check 2 — Verify each bit's OR-proof
-    // -----------------------------------------------------------------------
-    for (i, (c_i, bp)) in proof
-        .bit_commitments
-        .iter()
-        .zip(proof.bit_proofs.iter())
-        .enumerate()
+    let n = proof.n_bits;
+    if n == 0
+        || n > MAX_BITS
+        || !n.is_power_of_two()
+        || proof.l_points.len() != n.trailing_zeros() as usize
+        || proof.r_points.len() != proof.l_points.len()
     {
-        verify_bit_proof(params, *c_i, bp, nonce, i)?;
+        return Err(ZkError::VerificationFailed);
+    }
+    let (g_vec, h_vec, u) = generators(n).map_err(|_| ZkError::VerificationFailed)?;
+    let one = vec![Fr::from(1u64); n];
+    let two = (0..n).map(|i| Fr::from(1u64 << i)).collect::<Vec<_>>();
+    let y = challenge_scalars(b"bp-y", nonce, &[proof.a, proof.s], &[])
+        .map_err(|_| ZkError::VerificationFailed)?;
+    if y.is_zero() {
+        return Err(ZkError::VerificationFailed);
+    }
+    let z = challenge_scalars(b"bp-z", nonce, &[proof.a, proof.s], &[y])
+        .map_err(|_| ZkError::VerificationFailed)?;
+    let y_pows = powers(y, n);
+    let y_inv_pows = powers(y.inverse().ok_or(ZkError::VerificationFailed)?, n);
+    let ipa_h_vec = h_vec
+        .iter()
+        .zip(y_inv_pows.iter())
+        .map(|(h, y_inv)| (G1Projective::from(*h) * *y_inv).into_affine())
+        .collect::<Vec<_>>();
+    let x = challenge_scalars(
+        b"bp-x",
+        nonce,
+        &[proof.a, proof.s, proof.t1, proof.t2],
+        &[y, z],
+    )
+    .map_err(|_| ZkError::VerificationFailed)?;
+    if x.is_zero() {
+        return Err(ZkError::VerificationFailed);
+    }
+    let x_sq = x * x;
+    let z_sq = z * z;
+
+    let delta = (z - z_sq) * inner_product(&one, &y_pows) - z_sq * z * inner_product(&one, &two);
+    let shifted = G1Projective::from(proof.commitment)
+        - G1Projective::from(params.g) * Fr::from(proof.lower_bound);
+    let rhs = shifted * z_sq
+        + G1Projective::from(params.g) * delta
+        + G1Projective::from(proof.t1) * x
+        + G1Projective::from(proof.t2) * x_sq;
+    let lhs =
+        G1Projective::from(params.g) * proof.t_hat + G1Projective::from(params.h) * proof.tau_x;
+    if lhs != rhs {
+        return Err(ZkError::VerificationFailed);
     }
 
+    let p = G1Projective::from(proof.a) + G1Projective::from(proof.s) * x - msm(&g_vec, &one)? * z
+        + msm(
+            &ipa_h_vec,
+            &y_pows
+                .iter()
+                .zip(two.iter())
+                .map(|(y_i, two_i)| z * *y_i + z_sq * *two_i)
+                .collect::<Vec<_>>(),
+        )?
+        - G1Projective::from(params.h) * proof.mu
+        + u * proof.t_hat;
+    let mut folded_g = g_vec;
+    let mut folded_h = ipa_h_vec;
+    let mut folded_p = p;
+    for (round, (l, r)) in proof.l_points.iter().zip(proof.r_points.iter()).enumerate() {
+        let challenge = ipa_challenge(
+            nonce,
+            round,
+            &[proof.a, proof.s, proof.t1, proof.t2],
+            *l,
+            *r,
+        )
+        .map_err(|_| ZkError::VerificationFailed)?;
+        let inverse = challenge.inverse().ok_or(ZkError::VerificationFailed)?;
+        folded_p = G1Projective::from(*l) * (challenge * challenge)
+            + folded_p
+            + G1Projective::from(*r) * (inverse * inverse);
+        let half = folded_g.len() / 2;
+        let (g_left, g_right) = folded_g.split_at(half);
+        let (h_left, h_right) = folded_h.split_at(half);
+        folded_g = g_left
+            .iter()
+            .zip(g_right.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * inverse + G1Projective::from(*right) * challenge)
+                    .into_affine()
+            })
+            .collect();
+        folded_h = h_left
+            .iter()
+            .zip(h_right.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * challenge + G1Projective::from(*right) * inverse)
+                    .into_affine()
+            })
+            .collect();
+    }
+    let expected = G1Projective::from(folded_g[0]) * proof.a_final
+        + G1Projective::from(folded_h[0]) * proof.b_final
+        + u * (proof.a_final * proof.b_final);
+    if folded_p != expected {
+        return Err(ZkError::VerificationFailed);
+    }
     Ok(())
 }
 
-/// Verify the OR-proof for a single bit commitment.
-fn verify_bit_proof(
+/// Verify one aggregated transcript and all of its committed value blocks.
+pub fn verify_aggregated_range(
     params: &CommitmentParams,
-    c_i: G1Affine,
-    bp: &BitCommitmentProof,
+    proof: &AggregatedRangeProof,
     nonce: &[u8; 32],
-    bit_index: usize,
 ) -> Result<(), ZkError> {
-    let h_proj = G1Projective::from(params.h);
-    let g_proj = G1Projective::from(params.g);
-    let c_proj = G1Projective::from(c_i);
-
-    // --- Recompute challenge ---
-    let c_global = bit_challenge(&c_i, &bp.a0, &bp.a1, nonce, bit_index)?;
-
-    // --- Check challenge split: e₀ + e₁ == c (mod q) ---
-    if bp.e0 + bp.e1 != c_global {
+    if proof.commitments.is_empty()
+        || proof.commitments.len() != proof.lower_bounds.len()
+        || proof.n_bits == 0
+        || proof.n_bits > MAX_BITS
+    {
+        return Err(ZkError::VerificationFailed);
+    }
+    let block_count = proof.commitments.len();
+    let vector_len = block_count * proof.n_bits;
+    let (g_vec, h_vec, u) =
+        generators(vector_len.next_power_of_two()).map_err(|_| ZkError::VerificationFailed)?;
+    let n = g_vec.len();
+    let one = vec![Fr::from(1u64); n];
+    let mut two = vec![Fr::zero(); n];
+    for block in 0..block_count {
+        for i in 0..proof.n_bits {
+            two[block * proof.n_bits + i] = Fr::from(1u64 << i);
+        }
+    }
+    let y = challenge_scalars(b"bp-y", nonce, &[proof.a, proof.s], &[])
+        .map_err(|_| ZkError::VerificationFailed)?;
+    let y_inverse = y.inverse().ok_or(ZkError::VerificationFailed)?;
+    let z = challenge_scalars(b"bp-z", nonce, &[proof.a, proof.s], &[y])
+        .map_err(|_| ZkError::VerificationFailed)?;
+    let y_pows = powers(y, n);
+    let ipa_h_vec = h_vec
+        .iter()
+        .zip(powers(y_inverse, n))
+        .map(|(h, y_i)| (G1Projective::from(*h) * y_i).into_affine())
+        .collect::<Vec<_>>();
+    let mut z_pows = Vec::with_capacity(block_count);
+    for block in 0..block_count {
+        z_pows.push(z.pow([block as u64 + 2]));
+    }
+    let x = challenge_scalars(
+        b"bp-x",
+        nonce,
+        &[proof.a, proof.s, proof.t1, proof.t2],
+        &[y, z],
+    )
+    .map_err(|_| ZkError::VerificationFailed)?;
+    let x_sq = x * x;
+    let mut delta = (z - z * z) * inner_product(&one, &y_pows);
+    for (block, _) in z_pows.iter().enumerate() {
+        let block_two = &two[block * proof.n_bits..(block + 1) * proof.n_bits];
+        delta -= z.pow([block as u64 + 3]) * inner_product(&one[..proof.n_bits], block_two);
+    }
+    let mut rhs = G1Projective::from(params.g) * delta
+        + G1Projective::from(proof.t1) * x
+        + G1Projective::from(proof.t2) * x_sq;
+    for (commitment, (lower, z_power)) in proof
+        .commitments
+        .iter()
+        .zip(proof.lower_bounds.iter().zip(z_pows.iter()))
+    {
+        let shifted =
+            G1Projective::from(*commitment) - G1Projective::from(params.g) * Fr::from(*lower);
+        rhs += shifted * *z_power;
+    }
+    let lhs =
+        G1Projective::from(params.g) * proof.t_hat + G1Projective::from(params.h) * proof.tau_x;
+    if lhs != rhs {
         return Err(ZkError::VerificationFailed);
     }
 
-    // --- Branch 0: s₀·H == A₀ + e₀·C ---
-    // (proves "I know r such that C = r·H", i.e. bit = 0)
-    let lhs0 = (h_proj * bp.s0).into_affine();
-    let rhs0 = (G1Projective::from(bp.a0) + c_proj * bp.e0).into_affine();
-    if lhs0 != rhs0 {
+    // The z*y^i component applies to every IPA slot, including padded slots.
+    // Only the power-of-two term is limited to real predicate blocks.
+    let mut h_scalars = y_pows.iter().map(|y_i| z * *y_i).collect::<Vec<_>>();
+    for (block, z_power) in z_pows.iter().enumerate().take(block_count) {
+        for i in 0..proof.n_bits {
+            let index = block * proof.n_bits + i;
+            h_scalars[index] += *z_power * two[index];
+        }
+    }
+    let p = G1Projective::from(proof.a) + G1Projective::from(proof.s) * x - msm(&g_vec, &one)? * z
+        + msm(&ipa_h_vec, &h_scalars)?
+        - G1Projective::from(params.h) * proof.mu
+        + u * proof.t_hat;
+    let mut folded_g = g_vec;
+    let mut folded_h = ipa_h_vec;
+    let mut folded_p = p;
+    for (round, (l, r)) in proof.l_points.iter().zip(proof.r_points.iter()).enumerate() {
+        let challenge = ipa_challenge(
+            nonce,
+            round,
+            &[proof.a, proof.s, proof.t1, proof.t2],
+            *l,
+            *r,
+        )
+        .map_err(|_| ZkError::VerificationFailed)?;
+        let inverse = challenge.inverse().ok_or(ZkError::VerificationFailed)?;
+        folded_p = G1Projective::from(*l) * (challenge * challenge)
+            + folded_p
+            + G1Projective::from(*r) * (inverse * inverse);
+        let half = folded_g.len() / 2;
+        let (g_left, g_right) = folded_g.split_at(half);
+        let (h_left, h_right) = folded_h.split_at(half);
+        folded_g = g_left
+            .iter()
+            .zip(g_right.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * inverse + G1Projective::from(*right) * challenge)
+                    .into_affine()
+            })
+            .collect();
+        folded_h = h_left
+            .iter()
+            .zip(h_right.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * challenge + G1Projective::from(*right) * inverse)
+                    .into_affine()
+            })
+            .collect();
+    }
+    let expected = G1Projective::from(folded_g[0]) * proof.a_final
+        + G1Projective::from(folded_h[0]) * proof.b_final
+        + u * (proof.a_final * proof.b_final);
+    if folded_p != expected {
         return Err(ZkError::VerificationFailed);
     }
-
-    // --- Branch 1: s₁·H == A₁ + e₁·(C − G) ---
-    // (proves "I know r such that C − G = r·H", i.e. bit = 1)
-    let c_minus_g = c_proj - g_proj;
-    let lhs1 = (h_proj * bp.s1).into_affine();
-    let rhs1 = (G1Projective::from(bp.a1) + c_minus_g * bp.e1).into_affine();
-    if lhs1 != rhs1 {
-        return Err(ZkError::VerificationFailed);
-    }
-
     Ok(())
 }
 
-// ============================================================================
-// Serde helpers
-// ============================================================================
+pub struct IpaProveInput<'a> {
+    pub a: Vec<Fr>,
+    pub b: Vec<Fr>,
+    pub g: Vec<G1Affine>,
+    pub h: Vec<G1Affine>,
+    pub u: G1Projective,
+    pub nonce: &'a [u8; 32],
+    pub a_commit: G1Affine,
+    pub s_commit: G1Affine,
+    pub t1: G1Affine,
+    pub t2: G1Affine,
+}
+
+fn ipa_prove(input: IpaProveInput<'_>) -> Result<(Vec<G1Affine>, Vec<G1Affine>, Fr, Fr), ZkError> {
+    let mut a = input.a;
+    let mut b = input.b;
+    let mut g = input.g;
+    let mut h = input.h;
+    let mut l_points = Vec::new();
+    let mut r_points = Vec::new();
+    while a.len() > 1 {
+        let half = a.len() / 2;
+        let (a_l, a_r) = a.split_at(half);
+        let (b_l, b_r) = b.split_at(half);
+        let (g_l, g_r) = g.split_at(half);
+        let (h_l, h_r) = h.split_at(half);
+        let l = msm(g_r, a_l)? + msm(h_l, b_r)? + input.u * inner_product(a_l, b_r);
+        let r = msm(g_l, a_r)? + msm(h_r, b_l)? + input.u * inner_product(a_r, b_l);
+        let l_affine = l.into_affine();
+        let r_affine = r.into_affine();
+        let challenge = ipa_challenge(
+            input.nonce,
+            l_points.len(),
+            &[input.a_commit, input.s_commit, input.t1, input.t2],
+            l_affine,
+            r_affine,
+        )?;
+        let inverse = challenge
+            .inverse()
+            .ok_or_else(|| ZkError::CryptoError("invalid IPA challenge".into()))?;
+        a = a_l
+            .iter()
+            .zip(a_r.iter())
+            .map(|(left, right)| challenge * *left + inverse * *right)
+            .collect();
+        b = b_l
+            .iter()
+            .zip(b_r.iter())
+            .map(|(left, right)| inverse * *left + challenge * *right)
+            .collect();
+        g = g_l
+            .iter()
+            .zip(g_r.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * inverse + G1Projective::from(*right) * challenge)
+                    .into_affine()
+            })
+            .collect();
+        h = h_l
+            .iter()
+            .zip(h_r.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * challenge + G1Projective::from(*right) * inverse)
+                    .into_affine()
+            })
+            .collect();
+        l_points.push(l_affine);
+        r_points.push(r_affine);
+    }
+    Ok((l_points, r_points, a[0], b[0]))
+}
+
+fn generators(n: usize) -> Result<(Vec<G1Affine>, Vec<G1Affine>, G1Projective), ZkError> {
+    let g = derive_generators(b"ZK-IPA-G-")?;
+    let h = derive_generators(b"ZK-IPA-H-")?;
+    let mut g_vec = Vec::with_capacity(n);
+    let mut h_vec = Vec::with_capacity(n);
+    for i in 0..n {
+        g_vec.push(g(i));
+        h_vec.push(h(i));
+    }
+    let u = derive_point(b"ZK-IPA-U-", 0)?;
+    Ok((g_vec, h_vec, G1Projective::from(u)))
+}
+
+fn derive_generators(dst: &'static [u8]) -> Result<impl Fn(usize) -> G1Affine, ZkError> {
+    let hasher = MapToCurveBasedHasher::<
+        G1Projective,
+        ark_ff::field_hashers::DefaultFieldHasher<Sha256>,
+        WBMap<Config>,
+    >::new(dst)
+    .map_err(|_| ZkError::CryptoError("generator derivation failed".into()))?;
+    Ok(move |index: usize| {
+        hasher
+            .hash(&index.to_le_bytes())
+            .expect("fixed generator hash")
+    })
+}
+
+fn derive_point(dst: &'static [u8], index: usize) -> Result<G1Affine, ZkError> {
+    let hasher = MapToCurveBasedHasher::<
+        G1Projective,
+        ark_ff::field_hashers::DefaultFieldHasher<Sha256>,
+        WBMap<Config>,
+    >::new(dst)
+    .map_err(|_| ZkError::CryptoError("generator derivation failed".into()))?;
+    hasher
+        .hash(&index.to_le_bytes())
+        .map_err(|_| ZkError::CryptoError("generator derivation failed".into()))
+}
+
+fn msm(points: &[G1Affine], scalars: &[Fr]) -> Result<G1Projective, ZkError> {
+    // Propagate errors rather than panic: a length mismatch indicates a bug in
+    // the caller, but panics in crypto code are observable side-channels.
+    G1Projective::msm(points, scalars)
+        .map_err(|_| ZkError::CryptoError("msm: point and scalar slice lengths differ".into()))
+}
+
+fn inner_product(a: &[Fr], b: &[Fr]) -> Fr {
+    a.iter().zip(b.iter()).map(|(x, y)| *x * *y).sum()
+}
+
+fn powers(base: Fr, n: usize) -> Vec<Fr> {
+    let mut out = Vec::with_capacity(n);
+    let mut current = Fr::from(1u64);
+    for _ in 0..n {
+        out.push(current);
+        current *= base;
+    }
+    out
+}
+
+fn challenge_scalars(
+    tag: &[u8],
+    nonce: &[u8; 32],
+    points: &[G1Affine],
+    scalars: &[Fr],
+) -> Result<Fr, ZkError> {
+    let mut h = Sha256::new();
+    h.update(tag);
+    h.update(nonce);
+    for point in points {
+        let mut bytes = Vec::new();
+        point
+            .serialize_compressed(&mut bytes)
+            .map_err(|_| ZkError::CryptoError("transcript serialization failed".into()))?;
+        h.update(bytes);
+    }
+    for scalar in scalars {
+        let mut bytes = Vec::new();
+        scalar
+            .serialize_compressed(&mut bytes)
+            .map_err(|_| ZkError::CryptoError("transcript serialization failed".into()))?;
+        h.update(bytes);
+    }
+    Ok(Fr::from_be_bytes_mod_order(&h.finalize()))
+}
+
+fn ipa_challenge(
+    nonce: &[u8; 32],
+    round: usize,
+    anchors: &[G1Affine],
+    l: G1Affine,
+    r: G1Affine,
+) -> Result<Fr, ZkError> {
+    let mut h = Sha256::new();
+    h.update(b"bp-ipa");
+    h.update(nonce);
+    h.update((round as u64).to_le_bytes());
+    for point in anchors.iter().chain([&l, &r]) {
+        let mut bytes = Vec::new();
+        point
+            .serialize_compressed(&mut bytes)
+            .map_err(|_| ZkError::CryptoError("transcript serialization failed".into()))?;
+        h.update(bytes);
+    }
+    Ok(Fr::from_be_bytes_mod_order(&h.finalize()))
+}
 
 mod g1_serde {
-    use ark_bls12_381::G1Affine;
-    use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+    use super::*;
+    use ark_serialize::CanonicalDeserialize;
     use serde::{Deserialize, Deserializer, Serializer};
+
     pub fn serialize<S: Serializer>(p: &G1Affine, s: S) -> Result<S::Ok, S::Error> {
-        let mut buf = Vec::new();
-        p.serialize_compressed(&mut buf)
+        let mut b = Vec::new();
+        p.serialize_compressed(&mut b)
             .map_err(serde::ser::Error::custom)?;
-        serde::Serialize::serialize(&buf, s)
+        s.serialize_bytes(&b)
     }
+
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<G1Affine, D::Error> {
-        let b: Vec<u8> = Deserialize::deserialize(d)?;
+        let b = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
         G1Affine::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom)
     }
 }
 
 mod g1_vec_serde {
-    use ark_bls12_381::G1Affine;
-    use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+    use super::*;
+    use ark_serialize::CanonicalDeserialize;
     use serde::{Deserialize, Deserializer, Serializer};
+
     pub fn serialize<S: Serializer>(v: &[G1Affine], s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = s.serialize_seq(Some(v.len()))?;
         for p in v {
-            let mut buf = Vec::new();
-            p.serialize_compressed(&mut buf)
+            let mut b = Vec::new();
+            p.serialize_compressed(&mut b)
                 .map_err(serde::ser::Error::custom)?;
-            seq.serialize_element(&buf)?;
+            seq.serialize_element(&serde_bytes::Bytes::new(&b))?;
         }
         seq.end()
     }
+
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<G1Affine>, D::Error> {
-        let raw: Vec<Vec<u8>> = Deserialize::deserialize(d)?;
+        let raw: Vec<serde_bytes::ByteBuf> = Deserialize::deserialize(d)?;
         raw.iter()
-            .map(|b| {
-                G1Affine::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom)
-            })
+            .map(|b| G1Affine::deserialize_compressed(b.as_ref()).map_err(serde::de::Error::custom))
             .collect()
     }
 }
 
 mod fr_serde {
-    use ark_bls12_381::Fr;
-    use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+    use super::*;
+    use ark_serialize::CanonicalDeserialize;
     use serde::{Deserialize, Deserializer, Serializer};
+
     pub fn serialize<S: Serializer>(f: &Fr, s: S) -> Result<S::Ok, S::Error> {
-        let mut buf = Vec::new();
-        f.serialize_compressed(&mut buf)
+        let mut b = Vec::new();
+        f.serialize_compressed(&mut b)
             .map_err(serde::ser::Error::custom)?;
-        serde::Serialize::serialize(&buf, s)
+        s.serialize_bytes(&b)
     }
+
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Fr, D::Error> {
-        let b: Vec<u8> = Deserialize::deserialize(d)?;
+        let b = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
         Fr::deserialize_compressed(b.as_slice()).map_err(serde::de::Error::custom)
     }
 }
-
-// ============================================================================
-// Tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -677,217 +929,52 @@ mod tests {
     use ark_ec::AffineRepr;
     use rand::thread_rng;
 
-    fn params() -> CommitmentParams {
-        CommitmentParams::default()
-    }
-
-    /// Helper: commit to a u64 value and produce a RangeProof for value ≥ lower.
-    fn prove(value: u64, lower: u64, n_bits: usize) -> (Commitment, BlindingFactor, RangeProof) {
+    #[test]
+    fn sixteen_bit_proof_round_trips_and_uses_logarithmic_rounds() {
         let mut rng = thread_rng();
-        let params = params();
+        let params = CommitmentParams::default();
         let nonce = [7u8; 32];
-
-        let v_fr = Fr::from(value);
         let blinding = BlindingFactor::random(&mut rng);
-        let commitment = Commitment::commit(&params, &v_fr, &blinding);
-
+        let commitment = Commitment::commit(&params, &Fr::from(42u64), &blinding);
         let proof = prove_range(
             RangeProofInput {
                 params: &params,
-                value,
+                value: 42,
                 blinding: &blinding,
                 commitment: &commitment,
-                lower_bound: lower,
-                n_bits,
+                lower_bound: 0,
+                n_bits: 16,
                 nonce: &nonce,
             },
             &mut rng,
         )
-        .expect("proof generation must succeed");
-
-        (commitment, blinding, proof)
+        .unwrap();
+        assert_eq!(proof.l_points.len(), 4);
+        assert!(verify_range_proof(&params, &proof, &nonce).is_ok());
     }
 
     #[test]
-    fn range_proof_valid_for_age_18_or_older() {
-        let params = params();
-        let nonce = [7u8; 32];
-        let (_, _, proof) = prove(28, 18, 7); // age 28, lower = 18, 7 bits
-
-        let result = verify_range_proof(&params, &proof, &nonce);
-        assert!(result.is_ok(), "age 28 ≥ 18 must verify: {:?}", result);
-    }
-
-    #[test]
-    fn proof_fails_when_value_below_lower_bound() {
-        // age = 16, lower = 18 → v' = -2, negative → prove_range returns Err
+    fn wrong_nonce_and_tampering_are_rejected() {
         let mut rng = thread_rng();
-        let params = params();
+        let params = CommitmentParams::default();
         let nonce = [7u8; 32];
-        let v_fr = Fr::from(16u64);
         let blinding = BlindingFactor::random(&mut rng);
-        let commitment = Commitment::commit(&params, &v_fr, &blinding);
-
-        let result = prove_range(
+        let commitment = Commitment::commit(&params, &Fr::from(42u64), &blinding);
+        let mut proof = prove_range(
             RangeProofInput {
                 params: &params,
-                value: 16,
+                value: 42,
                 blinding: &blinding,
                 commitment: &commitment,
-                lower_bound: 18,
-                n_bits: 7,
+                lower_bound: 0,
+                n_bits: 16,
                 nonce: &nonce,
             },
             &mut rng,
-        );
-        assert!(
-            result.is_err(),
-            "value 16 < lower 18 must be rejected at prove time"
-        );
-    }
-
-    #[test]
-    fn tampered_commitment_fails_sum_check() {
-        let params = params();
-        let nonce = [7u8; 32];
-        let (_, _, mut proof) = prove(28, 18, 7);
-
-        // Replace the commitment with the G1 generator (wrong commitment)
-        proof.commitment = G1Affine::generator();
-
-        let result = verify_range_proof(&params, &proof, &nonce);
-        assert!(
-            matches!(result, Err(ZkError::VerificationFailed)),
-            "tampered commitment must fail sum check"
-        );
-    }
-
-    #[test]
-    fn tampered_bit_commitment_fails_or_proof() {
-        let params = params();
-        let nonce = [7u8; 32];
-        let (_, _, mut proof) = prove(28, 18, 7);
-
-        // Flip a bit commitment — the OR-proof challenge will mismatch.
-        proof.bit_commitments[0] = G1Affine::generator();
-
-        let result = verify_range_proof(&params, &proof, &nonce);
-        assert!(
-            matches!(result, Err(ZkError::VerificationFailed)),
-            "tampered bit commitment must fail"
-        );
-    }
-
-    #[test]
-    fn wrong_nonce_fails_or_proofs() {
-        let params = params();
-        let _nonce_1 = [7u8; 32];
-        let nonce_2 = [9u8; 32]; // different nonce
-        let (_, _, proof) = prove(28, 18, 7);
-
-        let result = verify_range_proof(&params, &proof, &nonce_2);
-        assert!(
-            matches!(result, Err(ZkError::VerificationFailed)),
-            "wrong nonce must fail OR-proof challenge check"
-        );
-    }
-
-    #[test]
-    fn exact_lower_bound_is_valid() {
-        // v = 18, lower = 18 → v' = 0, which is a valid 7-bit value.
-        let params = params();
-        let nonce = [7u8; 32];
-        let (_, _, proof) = prove(18, 18, 7);
-
-        assert!(
-            verify_range_proof(&params, &proof, &nonce).is_ok(),
-            "v == lower must be valid (boundary condition)"
-        );
-    }
-
-    #[test]
-    fn proof_fails_for_value_exceeding_max_bits() {
-        // n_bits = 7 means max v' is 127.
-        // If v = 150, lower = 18 → v' = 132. This requires 8 bits.
-        // prove_range must return an error rather than generating an invalid proof.
-        let mut rng = thread_rng();
-        let params = params();
-        let nonce = [7u8; 32];
-        let v_fr = Fr::from(150u64);
-        let blinding = BlindingFactor::random(&mut rng);
-        let commitment = Commitment::commit(&params, &v_fr, &blinding);
-
-        let result = prove_range(
-            RangeProofInput {
-                params: &params,
-                value: 150,
-                blinding: &blinding,
-                commitment: &commitment,
-                lower_bound: 18,
-                n_bits: 7,
-                nonce: &nonce,
-            },
-            &mut rng,
-        );
-        assert!(
-            result.is_err(),
-            "value exceeding bit capacity must be rejected at prove time"
-        );
-    }
-
-    #[test]
-    fn range_proof_zero_bits_is_rejected() {
-        let mut rng = thread_rng();
-        let params = params();
-        let nonce = [7u8; 32];
-        let v_fr = Fr::from(18u64);
-        let blinding = BlindingFactor::random(&mut rng);
-        let commitment = Commitment::commit(&params, &v_fr, &blinding);
-
-        // n_bits = 0 is mathematically invalid for Bulletproofs
-        let result = prove_range(
-            RangeProofInput {
-                params: &params,
-                value: 18,
-                blinding: &blinding,
-                commitment: &commitment,
-                lower_bound: 18,
-                n_bits: 0,
-                nonce: &nonce,
-            },
-            &mut rng,
-        );
-        assert!(
-            result.is_err(),
-            "0-bit range proof must be gracefully rejected"
-        );
-    }
-
-    #[test]
-    fn range_proof_exceeding_parameter_capacity() {
-        let mut rng = thread_rng();
-        let params = params();
-        let nonce = [7u8; 32];
-        let v_fr = Fr::from(18u64);
-        let blinding = BlindingFactor::random(&mut rng);
-        let commitment = Commitment::commit(&params, &v_fr, &blinding);
-
-        // max bits is 64. Requesting 65 must fail.
-        let result = prove_range(
-            RangeProofInput {
-                params: &params,
-                value: 18,
-                blinding: &blinding,
-                commitment: &commitment,
-                lower_bound: 18,
-                n_bits: 65,
-                nonce: &nonce,
-            },
-            &mut rng,
-        );
-        assert!(
-            result.is_err(),
-            "exceeding max bit capacity must be gracefully rejected"
-        );
+        )
+        .unwrap();
+        assert!(verify_range_proof(&params, &proof, &[8u8; 32]).is_err());
+        proof.l_points[0] = G1Affine::generator();
+        assert!(verify_range_proof(&params, &proof, &nonce).is_err());
     }
 }

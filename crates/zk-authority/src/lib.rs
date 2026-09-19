@@ -34,7 +34,7 @@
 pub mod issuance;
 pub mod keys;
 
-pub use issuance::issue;
+pub use issuance::{issue, issue_with_device_key, DeviceIssuanceInput};
 pub use keys::{
     authority_keygen, credential_keygen, status_keygen, AuthorityKeySet, CredentialPublicKey,
     CredentialSecretKey, StatusPublicKey, StatusSecretKey,

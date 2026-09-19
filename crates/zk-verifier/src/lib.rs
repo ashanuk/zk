@@ -14,4 +14,7 @@ pub mod verify;
 
 pub use nonce::NonceStore;
 pub use packet_verify::verify_assembled_packet;
-pub use verify::verify_bbs_proof;
+pub use verify::{
+    verify_aggregated_range, verify_bbs_proof, verify_bbs_proof_with_device_commitment,
+    verify_range_proof,
+};
