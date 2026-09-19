@@ -18,9 +18,10 @@ use zk_core::{CommitmentParams, PacketVerificationOutcome, ZkError};
 use zk_prover::AssembledPacket;
 
 use crate::status_verify::check_status;
-use crate::verify::verify_bbs_proof;
+use crate::verify::{
+    verify_aggregated_range, verify_bbs_proof, verify_bbs_proof_with_device_commitment,
+};
 use zk_prover::verify_linking_proof;
-use zk_prover::verify_range_proof;
 
 // ============================================================================
 // Packet verification
@@ -74,12 +75,61 @@ pub fn verify_assembled_packet(
         return Err(ZkError::CredentialExpired);
     }
 
-    // ----- BBS+ proof -----
+    // ----- BBS+ proof and device holder binding -----
     // Must run before the status check: it's the proof of possession, and
     // it's cheaper to reject a garbage packet with (length/zero/challenge)
     // guards than to spend two scalar multiplications verifying a status
     // signature first. See the doc comment above for the full rationale.
-    verify_bbs_proof(pk, &packet.bbs_proof, &packet.nonce)?;
+    if let Some(device_proof) = &packet.device_proof {
+        verify_bbs_proof_with_device_commitment(
+            pk,
+            &packet.bbs_proof,
+            &packet.nonce,
+            &device_proof.commitment,
+        )?;
+        if pk.attribute_count == 0 {
+            return Err(ZkError::VerificationFailed);
+        }
+
+        use ark_ec::CurveGroup;
+        use ark_serialize::CanonicalSerialize;
+        use zk_core::Attribute;
+
+        let mut public_key_bytes = Vec::new();
+        device_proof
+            .public_key
+            .serialize_compressed(&mut public_key_bytes)
+            .map_err(|_| ZkError::VerificationFailed)?;
+        let device_scalar = Attribute::DevicePublicKey(public_key_bytes)
+            .to_scalar("device_pk")
+            .map_err(|_| ZkError::VerificationFailed)?;
+        let expected_commitment =
+            (ark_bls12_381::G1Projective::from(params.g) * device_scalar).into_affine();
+        if device_proof.linking_proof.commitment != expected_commitment
+            || device_proof.linking_proof.attr_index != pk.attribute_count - 1
+        {
+            return Err(ZkError::VerificationFailed);
+        }
+        verify_linking_proof(&packet.bbs_proof, &device_proof.linking_proof, params)?;
+
+        let lhs =
+            (ark_bls12_381::G1Projective::from(params.g) * device_proof.response).into_affine();
+        let rhs = (ark_bls12_381::G1Projective::from(device_proof.commitment)
+            + ark_bls12_381::G1Projective::from(device_proof.public_key)
+                * packet.bbs_proof.challenge)
+            .into_affine();
+        if lhs != rhs {
+            return Err(ZkError::VerificationFailed);
+        }
+    } else {
+        verify_bbs_proof(pk, &packet.bbs_proof, &packet.nonce)?;
+    }
+
+    if let Some(range_proof) = &packet.aggregate_range_proof {
+        verify_aggregated_range(params, range_proof, &packet.nonce)?;
+    } else if !packet.predicate_proofs.is_empty() {
+        return Err(ZkError::VerificationFailed);
+    }
 
     // ----- Dynamic status / revocation (FR-9) -----
     let status_outcome = check_status(
@@ -92,6 +142,7 @@ pub fn verify_assembled_packet(
 
     // ----- Per-predicate range + linking -----
     let mut results = Vec::with_capacity(packet.predicate_proofs.len());
+    let mut range_index = 0usize;
     let g_proj = ark_bls12_381::G1Projective::from(params.g);
 
     for bundle in &packet.predicate_proofs {
@@ -104,10 +155,15 @@ pub fn verify_assembled_packet(
                 use ark_serialize::CanonicalDeserialize;
                 use zk_core::Attribute;
 
-                let expected_text = bundle.predicate.expected_text.as_ref()
+                let expected_text = bundle
+                    .predicate
+                    .expected_text
+                    .as_ref()
                     .ok_or(ZkError::VerificationFailed)?;
 
-                let disclosed_bytes = bundle.disclosed_scalar_bytes.as_ref()
+                let disclosed_bytes = bundle
+                    .disclosed_scalar_bytes
+                    .as_ref()
                     .ok_or(ZkError::VerificationFailed)?;
 
                 // Deserialize the disclosed scalar
@@ -130,17 +186,36 @@ pub fn verify_assembled_packet(
                 results.push(true);
             }
             PredicateOp::AgeAtLeast | PredicateOp::IntegerAtLeast => {
-                use ark_ec::{CurveGroup, AffineRepr};
+                use ark_ec::{AffineRepr, CurveGroup};
                 use std::ops::Add;
 
-                // Unwrap the range proof and linking proof (required for range predicates)
-                let range_proof = bundle.range_proof.as_ref()
+                let aggregate = packet
+                    .aggregate_range_proof
+                    .as_ref()
                     .ok_or(ZkError::VerificationFailed)?;
-                let linking_proof = bundle.linking_proof.as_ref()
+                let c_range = aggregate
+                    .commitments
+                    .get(range_index)
+                    .ok_or(ZkError::VerificationFailed)?
+                    .into_group();
+                let linking_proof = bundle
+                    .linking_proof
+                    .as_ref()
                     .ok_or(ZkError::VerificationFailed)?;
 
-                // 1. Enforce the algebraic relationship between C_range and C_link
-                let c_range = range_proof.commitment.into_group();
+                // 1. Enforce the relationship between C_range (from the aggregated proof)
+                // and linking_proof.commitment (from the per-predicate bundle).
+                //
+                // The relationship differs by predicate type:
+                //
+                // IntegerAtLeast: the range proof and linking proof share the same
+                //   Pedersen commitment, so c_range == linking_proof.commitment exactly.
+                //   This equality is checked as the very first guard in the arm below.
+                //
+                // AgeAtLeast: c_range commits to the shifted DOB gap (cutoff_days - dob_days)
+                //   and linking_proof.commitment commits to the raw DOB scalar. They use
+                //   negated blindings, so: C_range + C_link == G*cutoff_days (algebraic
+                //   relation checked below). They are NOT expected to be equal.
                 let c_link = linking_proof.commitment.into_group();
 
                 match bundle.predicate.op {
@@ -148,10 +223,15 @@ pub fn verify_assembled_packet(
                         use chrono::{Datelike, NaiveDate};
                         let today = Utc::now().date_naive();
                         let threshold = bundle.predicate.threshold as i32;
-                        let cutoff = NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), today.day())
-                            .unwrap_or_else(|| {
-                                NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), 28).unwrap()
-                            });
+                        let cutoff = NaiveDate::from_ymd_opt(
+                            today.year() - threshold,
+                            today.month(),
+                            today.day(),
+                        )
+                        .unwrap_or_else(|| {
+                            NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), 28)
+                                .unwrap()
+                        });
                         let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
                         let cutoff_days = cutoff.signed_duration_since(epoch).num_days() as u64;
 
@@ -160,26 +240,32 @@ pub fn verify_assembled_packet(
                             return Err(ZkError::VerificationFailed);
                         }
 
-                        if range_proof.lower_bound != 0 {
+                        if aggregate.lower_bounds.get(range_index) != Some(&0) {
                             return Err(ZkError::VerificationFailed);
                         }
                     }
                     PredicateOp::IntegerAtLeast => {
-                        if c_range.into_affine() != c_link.into_affine() {
+                        // Explicit cross-validation: the aggregate commitment and the
+                        // per-predicate linking commitment must be the same point.
+                        // Without this check, a substituted c_range in the aggregated
+                        // proof could satisfy the lower-bound check while binding to a
+                        // different attribute scalar than the one in linking_proof.
+                        if c_range.into_affine() != linking_proof.commitment {
                             return Err(ZkError::VerificationFailed);
                         }
 
-                        if range_proof.lower_bound != bundle.predicate.threshold {
+                        if aggregate.lower_bounds.get(range_index)
+                            != Some(&bundle.predicate.threshold)
+                        {
                             return Err(ZkError::VerificationFailed);
                         }
                     }
                     PredicateOp::TextEquals => unreachable!(), // handled above
                 }
 
-                // 2. Cryptographic checks
-                verify_range_proof(params, range_proof, &packet.nonce)?;
                 verify_linking_proof(&packet.bbs_proof, linking_proof, params)?;
                 results.push(true);
+                range_index += 1;
             }
         }
     }
@@ -200,12 +286,12 @@ mod tests {
     use rand::thread_rng;
     use zk_authority::keys::status_keygen;
     use zk_authority::status::sign_status;
-    use zk_authority::{issue, credential_keygen};
+    use zk_authority::{credential_keygen, issue};
     use zk_core::{
         Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
         StatusCheckOutcome, DEFAULT_STATUS_MAX_AGE_SECS,
     };
-    use zk_prover::assemble_proof_packet;
+    use zk_prover::{assemble_proof_packet, AssemblePacketInput};
 
     fn setup() -> (
         CredentialPublicKey,
@@ -223,9 +309,18 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -252,8 +347,18 @@ mod tests {
         };
 
         let packet = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng,
-        ).expect("packet assembly must succeed");
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .expect("packet assembly must succeed");
 
         let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS)
             .expect("packet verification must succeed");
@@ -276,8 +381,18 @@ mod tests {
         };
 
         let packet = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng,
-        ).expect("assembly");
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .expect("assembly");
 
         // Tamper with the nonce in the packet — simulates replay with wrong nonce.
         let mut tampered = packet.clone();
@@ -305,8 +420,18 @@ mod tests {
             expected_text: None,
         };
         let mut packet = assemble_proof_packet(
-            &pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng,
-        ).expect("assembly");
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .expect("assembly");
 
         // Override the expiry in the packet (simulates a packet received late).
         packet.expires_at = Utc::now() - Duration::seconds(1);
@@ -329,10 +454,22 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
-                AttributeFieldMeta { name: "income".into(), range_provable: true },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "income".into(),
+                    range_provable: true,
+                },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -342,11 +479,33 @@ mod tests {
         let nonce = [77u8; 32];
 
         let predicates = vec![
-            Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None },
-            Predicate { field: "income".into(), op: PredicateOp::IntegerAtLeast, threshold: 50000, expected_text: None },
+            Predicate {
+                field: "dob".into(),
+                op: PredicateOp::AgeAtLeast,
+                threshold: 18,
+                expected_text: None,
+            },
+            Predicate {
+                field: "income".into(),
+                op: PredicateOp::IntegerAtLeast,
+                threshold: 50000,
+                expected_text: None,
+            },
         ];
 
-        let packet = assemble_proof_packet(&pk, &cred, &schema, &predicates, &nonce, &params, None, &mut rng).unwrap();
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &predicates,
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .unwrap();
         let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS).unwrap();
 
         assert_eq!(outcome.predicate_results.len(), 2);
@@ -359,10 +518,25 @@ mod tests {
         let mut rng = thread_rng();
         let (pk, status_pk, cred, schema, params, nonce) = setup();
 
-        let packet = assemble_proof_packet(&pk, &cred, &schema, &[], &nonce, &params, None, &mut rng).unwrap();
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .unwrap();
         let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS).unwrap();
 
-        assert!(outcome.predicate_results.is_empty(), "pure selective disclosure returns empty result list");
+        assert!(
+            outcome.predicate_results.is_empty(),
+            "pure selective disclosure returns empty result list"
+        );
     }
 
     #[test]
@@ -371,8 +545,25 @@ mod tests {
         let mut rng = thread_rng();
         let (pk, status_pk, cred, schema, params, nonce) = setup();
 
-        let predicate = Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None };
-        let mut packet = assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng).unwrap();
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
+        let mut packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .unwrap();
 
         // Attacker mutates the requested threshold in the packet to claim they are older
         packet.predicate_proofs[0].predicate.threshold = 21;
@@ -389,11 +580,32 @@ mod tests {
         let mut rng = thread_rng();
         let (pk, status_pk, cred, schema, params, nonce) = setup();
 
-        let predicate = Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None };
-        let mut packet = assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, None, &mut rng).unwrap();
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
+        let mut packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .unwrap();
 
         // Mutate the linking proof to point to a different attribute index
-        packet.predicate_proofs[0].linking_proof.as_mut().unwrap().attr_index = 1;
+        packet.predicate_proofs[0]
+            .linking_proof
+            .as_mut()
+            .unwrap()
+            .attr_index = 1;
 
         let result = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
         assert!(
@@ -411,7 +623,19 @@ mod tests {
         let predicate = Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None };
         let status = sign_status(&status_sk, &cred.id, false, &mut rng).unwrap();
 
-        let packet = assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, Some(&status), &mut rng).unwrap();
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: Some(&status),
+            },
+            &mut rng,
+        )
+        .unwrap();
         let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS).unwrap();
 
         assert_eq!(outcome.status, StatusCheckOutcome::Fresh);
@@ -427,7 +651,19 @@ mod tests {
         let predicate = Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None };
         let status = sign_status(&status_sk, &cred.id, true, &mut rng).unwrap();
 
-        let packet = assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, Some(&status), &mut rng).unwrap();
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: Some(&status),
+            },
+            &mut rng,
+        )
+        .unwrap();
         let result = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
 
         assert!(
@@ -450,7 +686,19 @@ mod tests {
         let old_issued_at = Utc::now() - Duration::seconds(DEFAULT_STATUS_MAX_AGE_SECS + 3600);
         let status = zk_authority::status::sign_status_at(&status_sk, &cred.id, false, old_issued_at, &mut rng).unwrap();
 
-        let packet = assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, Some(&status), &mut rng).unwrap();
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: Some(&status),
+            },
+            &mut rng,
+        )
+        .unwrap();
         let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS)
             .expect("stale-but-not-revoked status must not block verification (SRS 4.10)");
 

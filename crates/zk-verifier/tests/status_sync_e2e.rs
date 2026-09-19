@@ -23,7 +23,7 @@ use zk_core::{
     StatusCheckOutcome, ZkError, DEFAULT_STATUS_MAX_AGE_SECS,
 };
 use zk_prover::packet::assemble_proof_packet;
-use zk_prover::{AssembledPacket, StatusCache};
+use zk_prover::{AssemblePacketInput, AssembledPacket, StatusCache};
 use zk_verifier::packet_verify::verify_assembled_packet;
 
 fn setup() -> (
@@ -77,13 +77,15 @@ fn fresh_not_revoked_status_passes_end_to_end() {
 
     let nonce = [1u8; 32];
     let packet = assemble_proof_packet(
-        &pk,
-        &credential,
-        &schema,
-        &[age_predicate()],
-        &nonce,
-        &params,
-        cache.get(&credential.id),
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &credential,
+            schema: &schema,
+            predicates: &[age_predicate()],
+            nonce: &nonce,
+            params: &params,
+            status: cache.get(&credential.id),
+        },
         &mut rng,
     )
     .expect("packet assembly");
@@ -111,13 +113,15 @@ fn revoked_status_rejects_end_to_end() {
 
     let nonce = [2u8; 32];
     let packet = assemble_proof_packet(
-        &pk,
-        &credential,
-        &schema,
-        &[age_predicate()],
-        &nonce,
-        &params,
-        cache.get(&credential.id),
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &credential,
+            schema: &schema,
+            predicates: &[age_predicate()],
+            nonce: &nonce,
+            params: &params,
+            status: cache.get(&credential.id),
+        },
         &mut rng,
     )
     .expect("packet assembly");
@@ -144,13 +148,15 @@ fn missing_status_does_not_block_offline_verification() {
 
     let nonce = [3u8; 32];
     let packet = assemble_proof_packet(
-        &pk,
-        &credential,
-        &schema,
-        &[age_predicate()],
-        &nonce,
-        &params,
-        cache.get(&credential.id),
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &credential,
+            schema: &schema,
+            predicates: &[age_predicate()],
+            nonce: &nonce,
+            params: &params,
+            status: cache.get(&credential.id),
+        },
         &mut rng,
     )
     .expect("packet assembly");

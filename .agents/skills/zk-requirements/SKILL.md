@@ -34,7 +34,7 @@ Read the complete requirements analysis:
 | Requirement | Core Principle |
 |------------|----------------|
 | Data minimization | Verifier learns only the specific fact needed, not the full document |
-| Holder-binding | Document must belong to the person presenting it |
+| Holder-binding | Authority-signed device public key plus nonce-bound proof of possession must match the presenting device |
 | Authenticity | Document must be provably issued by a legitimate authority |
 | Freshness / Validity | Credential must be valid and not expired/revoked |
 | Non-repudiation | Issuer can't deny having issued the credential |

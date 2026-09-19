@@ -83,9 +83,7 @@
 
 use ark_bls12_381::{Fr, G1Affine, G1Projective, G2Affine, G2Projective};
 use ark_ec::{
-    hashing::{
-        curve_maps::wb::WBMap, map_to_curve_hasher::MapToCurveBasedHasher, HashToCurve,
-    },
+    hashing::{curve_maps::wb::WBMap, map_to_curve_hasher::MapToCurveBasedHasher, HashToCurve},
     AffineRepr, CurveGroup,
 };
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
@@ -182,26 +180,17 @@ impl CredentialSecretKey {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredentialPublicKey {
     /// The verifying key: `w = sk · G2`. Used in the pairing-based verification.
-    #[serde(
-        serialize_with = "serialize_g2",
-        deserialize_with = "deserialize_g2"
-    )]
+    #[serde(serialize_with = "serialize_g2", deserialize_with = "deserialize_g2")]
     pub w: G2Affine,
 
     /// Fixed base point `P1` for the `B` accumulator computation.
     /// Every signature computation starts from `B = P1 + ...`.
-    #[serde(
-        serialize_with = "serialize_g1",
-        deserialize_with = "deserialize_g1"
-    )]
+    #[serde(serialize_with = "serialize_g1", deserialize_with = "deserialize_g1")]
     pub p1: G1Affine,
 
     /// Generator `h_0` for the signature's randomness scalar `s`.
     /// Every signature carries a random `s`; its contribution to `B` is `h_0 · s`.
-    #[serde(
-        serialize_with = "serialize_g1",
-        deserialize_with = "deserialize_g1"
-    )]
+    #[serde(serialize_with = "serialize_g1", deserialize_with = "deserialize_g1")]
     pub h_0: G1Affine,
 
     /// Attribute generators `h[i]`, one per credential attribute slot.
@@ -294,10 +283,7 @@ impl StatusSecretKey {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusPublicKey {
     /// The public key point: `pk = sk · G1_generator`.
-    #[serde(
-        serialize_with = "serialize_g1",
-        deserialize_with = "deserialize_g1"
-    )]
+    #[serde(serialize_with = "serialize_g1", deserialize_with = "deserialize_g1")]
     pub pk: G1Affine,
 }
 
@@ -447,9 +433,7 @@ pub fn credential_keygen<R: RngCore + CryptoRng>(
 ///
 /// # Returns
 /// A `(StatusSecretKey, StatusPublicKey)` pair.
-pub fn status_keygen<R: RngCore + CryptoRng>(
-    rng: &mut R,
-) -> (StatusSecretKey, StatusPublicKey) {
+pub fn status_keygen<R: RngCore + CryptoRng>(rng: &mut R) -> (StatusSecretKey, StatusPublicKey) {
     let sk = StatusSecretKey::random(rng);
     let g1 = G1Affine::generator();
     let pk = (G1Projective::from(g1) * sk.inner()).into_affine();
@@ -487,7 +471,9 @@ where
     S: serde::Serializer,
 {
     let mut buf = Vec::new();
-    point.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+    point
+        .serialize_compressed(&mut buf)
+        .map_err(serde::ser::Error::custom)?;
     s.serialize_bytes(&buf)
 }
 
@@ -504,7 +490,9 @@ where
     S: serde::Serializer,
 {
     let mut buf = Vec::new();
-    point.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+    point
+        .serialize_compressed(&mut buf)
+        .map_err(serde::ser::Error::custom)?;
     s.serialize_bytes(&buf)
 }
 
@@ -524,7 +512,8 @@ where
     let mut seq = s.serialize_seq(Some(points.len()))?;
     for p in points {
         let mut buf = Vec::new();
-        p.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+        p.serialize_compressed(&mut buf)
+            .map_err(serde::ser::Error::custom)?;
         seq.serialize_element(&buf)?;
     }
     seq.end()

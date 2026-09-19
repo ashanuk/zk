@@ -372,14 +372,20 @@ mod tests {
     fn valid_credential_is_accepted() {
         // A credential that expires far in the future must be accepted.
         let cred = make_credential(3600); // 1 hour validity
-        assert!(cred.is_valid_at(Utc::now()), "fresh credential must be valid");
+        assert!(
+            cred.is_valid_at(Utc::now()),
+            "fresh credential must be valid"
+        );
     }
 
     #[test]
     fn expired_credential_is_rejected() {
         // A credential whose validity window is in the past must be rejected.
         let cred = make_credential(-1); // Already expired 1 second ago
-        assert!(!cred.is_valid_at(Utc::now()), "expired credential must be rejected");
+        assert!(
+            !cred.is_valid_at(Utc::now()),
+            "expired credential must be rejected"
+        );
     }
 
     fn make_proof_packet() -> ProofPacket {
@@ -405,12 +411,15 @@ mod tests {
         // Serialize a ProofPacket to CBOR and back. This guards the QR transport
         // encoding (FR-7a) — if the CBOR schema changes, this test will catch it.
         let original = make_proof_packet();
-        let bytes = cbor4ii::serde::to_vec(Vec::new(), &original)
-            .expect("CBOR serialization must succeed");
+        let bytes =
+            cbor4ii::serde::to_vec(Vec::new(), &original).expect("CBOR serialization must succeed");
         assert!(!bytes.is_empty(), "CBOR output must not be empty");
-        let restored: ProofPacket = cbor4ii::serde::from_slice(&bytes)
-            .expect("CBOR deserialization must succeed");
-        assert_eq!(restored.nonce, original.nonce, "nonce must survive round-trip");
+        let restored: ProofPacket =
+            cbor4ii::serde::from_slice(&bytes).expect("CBOR deserialization must succeed");
+        assert_eq!(
+            restored.nonce, original.nonce,
+            "nonce must survive round-trip"
+        );
         assert_eq!(restored.credential_id, original.credential_id);
         assert_eq!(restored.bbs_proof_bytes, original.bbs_proof_bytes);
         assert_eq!(restored.range_proof_bytes, original.range_proof_bytes);
@@ -429,10 +438,10 @@ mod tests {
             nonce: [0xCDu8; 32],
             generated_at: Utc::now(),
         };
-        let bytes = cbor4ii::serde::to_vec(Vec::new(), &original)
-            .expect("CBOR serialization must succeed");
-        let restored: ProofRequest = cbor4ii::serde::from_slice(&bytes)
-            .expect("CBOR deserialization must succeed");
+        let bytes =
+            cbor4ii::serde::to_vec(Vec::new(), &original).expect("CBOR serialization must succeed");
+        let restored: ProofRequest =
+            cbor4ii::serde::from_slice(&bytes).expect("CBOR deserialization must succeed");
         assert_eq!(restored.verifier_id, original.verifier_id);
         assert_eq!(restored.nonce, original.nonce);
         assert_eq!(restored.predicates[0].threshold, 18);

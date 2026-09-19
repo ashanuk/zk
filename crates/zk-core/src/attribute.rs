@@ -68,6 +68,13 @@ pub enum Attribute {
     /// (i.e., "this exact string was signed by the Authority").
     Text(String),
 
+    /// Canonically compressed BLS12-381 device public key bytes.
+    ///
+    /// The bytes are hashed to an `Fr` scalar before BBS+ signing. The public
+    /// key itself is safe to transport; the corresponding private key never
+    /// leaves the holder device (NFR-2).
+    DevicePublicKey(Vec<u8>),
+
     /// A boolean flag (e.g. "is_verified", "has_driving_licence").
     ///
     /// Encoded as 0 (false) or 1 (true). Simple and unambiguous.
@@ -139,6 +146,11 @@ impl Attribute {
             // -----------------------------------------------------------------
             Attribute::Text(s) => {
                 let hash = Sha256::digest(s.as_bytes());
+                Ok(Fr::from_be_bytes_mod_order(&hash))
+            }
+
+            Attribute::DevicePublicKey(bytes) => {
+                let hash = Sha256::digest(bytes);
                 Ok(Fr::from_be_bytes_mod_order(&hash))
             }
 
@@ -243,7 +255,11 @@ mod tests {
         for bad in bad_dates {
             let attr = Attribute::Date(bad.into());
             let result = attr.to_scalar("dob");
-            assert!(result.is_err(), "malformed date '{}' must return an error", bad);
+            assert!(
+                result.is_err(),
+                "malformed date '{}' must return an error",
+                bad
+            );
         }
     }
 
@@ -257,6 +273,15 @@ mod tests {
         let s1 = attr.to_scalar("name").expect("must encode");
         let s2 = attr.to_scalar("name").expect("must encode again");
         assert_eq!(s1, s2, "SHA-256 encoding must be deterministic");
+    }
+
+    #[test]
+    fn device_public_key_encoding_is_deterministic() {
+        let attr = Attribute::DevicePublicKey(vec![1, 2, 3]);
+        assert_eq!(
+            attr.to_scalar("device_pk").unwrap(),
+            attr.to_scalar("device_pk").unwrap()
+        );
     }
 
     #[test]
@@ -311,7 +336,10 @@ mod tests {
             Attribute::Boolean(true),
         ];
         for attr in non_dates {
-            assert!(attr.age_in_years("dob").is_err(), "age_in_years must reject non-Date");
+            assert!(
+                attr.age_in_years("dob").is_err(),
+                "age_in_years must reject non-Date"
+            );
         }
     }
 
@@ -321,7 +349,11 @@ mod tests {
         // produce a positive age less than 200 years.
         let attr = Attribute::Date("1990-01-01".into());
         let age = attr.age_in_years("dob").expect("must compute age");
-        assert!(age > 0 && age < 200, "age must be a sane positive value, got {}", age);
+        assert!(
+            age > 0 && age < 200,
+            "age must be a sane positive value, got {}",
+            age
+        );
     }
 
     #[test]

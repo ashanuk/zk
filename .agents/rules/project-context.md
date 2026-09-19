@@ -29,7 +29,7 @@ Before implementing any feature, generating code, or making architectural decisi
 - **Data minimization is non-negotiable**: The Verifier must NEVER receive raw attribute values — only predicate results (true/false)
 - **No trusted setup**: We explicitly chose BBS+ and Bulletproofs to avoid trusted setup ceremonies
 - **Offline-first**: The system MUST work offline via QR-based exchange (FR-7a) for static attributes
-- **Device-bound keys**: Credentials are bound to the Prover's device via hardware-backed keystore (Android Keystore / iOS Secure Enclave)
+- **Device-bound keys**: The Authority signs an appended device public-key attribute into each credential; the private key remains in hardware-backed storage and each proof includes a nonce-bound Schnorr proof of possession.
 - **Nonce-based replay prevention**: Every proof must incorporate a fresh verifier-issued nonce
 
 ## ⚠️ Architecture Change Guard (MANDATORY)

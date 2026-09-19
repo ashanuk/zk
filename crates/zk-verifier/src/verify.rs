@@ -77,8 +77,26 @@ use ark_serialize::CanonicalSerialize;
 use sha2::{Digest, Sha256};
 
 use zk_authority::keys::CredentialPublicKey;
-use zk_core::ZkError;
-use zk_prover::BbsProof;
+use zk_core::{CommitmentParams, ZkError};
+use zk_prover::{AggregatedRangeProof, BbsProof, RangeProof};
+
+/// Verify an aggregated logarithmic Bulletproof range transcript.
+pub fn verify_aggregated_range(
+    params: &CommitmentParams,
+    proof: &AggregatedRangeProof,
+    nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    zk_prover::verify_aggregated_range(params, proof, nonce)
+}
+
+/// Verify a logarithmic Bulletproof range proof at the verifier boundary.
+pub fn verify_range_proof(
+    params: &CommitmentParams,
+    proof: &RangeProof,
+    nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    zk_prover::verify_range_proof(params, proof, nonce)
+}
 
 // ============================================================================
 // Main verification function
@@ -91,8 +109,8 @@ use zk_prover::BbsProof;
 /// - `pk`:    the Authority's public key.
 /// - `proof`: the `BbsProof` received from the Prover.
 /// - `nonce`: the raw nonce bytes that were embedded in the `ProofRequest`.
-///            The caller is responsible for extracting this from the packet
-///            and must have already consumed it from the `NonceStore`.
+///   The caller is responsible for extracting this from the packet
+///   and must have already consumed it from the `NonceStore`.
 ///
 /// # Returns
 ///
@@ -110,6 +128,25 @@ pub fn verify_bbs_proof(
     pk: &CredentialPublicKey,
     proof: &BbsProof,
     nonce: &[u8; 32],
+) -> Result<(), ZkError> {
+    verify_bbs_proof_internal(pk, proof, nonce, None)
+}
+
+/// Verify a BBS+ proof bound to a device Schnorr commitment.
+pub fn verify_bbs_proof_with_device_commitment(
+    pk: &CredentialPublicKey,
+    proof: &BbsProof,
+    nonce: &[u8; 32],
+    device_commitment: &G1Affine,
+) -> Result<(), ZkError> {
+    verify_bbs_proof_internal(pk, proof, nonce, Some(device_commitment))
+}
+
+fn verify_bbs_proof_internal(
+    pk: &CredentialPublicKey,
+    proof: &BbsProof,
+    nonce: &[u8; 32],
+    device_commitment: Option<&G1Affine>,
 ) -> Result<(), ZkError> {
     // ----- Guard: proof attribute count must match the public key schema -----
     //
@@ -150,6 +187,7 @@ pub fn verify_bbs_proof(
         &proof.c1,
         &proof.c2,
         nonce,
+        device_commitment,
     )?;
 
     // The challenge stored in the proof must match what we compute from the
@@ -180,10 +218,7 @@ pub fn verify_bbs_proof(
     let neg_a_prime: G1Affine = (-G1Projective::from(proof.a_prime)).into_affine();
     let g2 = G2Affine::generator();
 
-    let pairing_result = Bls12_381::multi_pairing(
-        [proof.a_bar, neg_a_prime],
-        [g2, pk.w],
-    );
+    let pairing_result = Bls12_381::multi_pairing([proof.a_bar, neg_a_prime], [g2, pk.w]);
 
     // The multi_pairing must equal the GT identity (additive zero) for the
     // equation e(Abar, G2) == e(A', w) to hold.
@@ -221,10 +256,8 @@ pub fn verify_bbs_proof(
     // Points:  [D,        h0,           h[0],       ..., h[L-1],       P1    ]
     // Scalars: [-r̂3,     ŝ,            m̂[0],      ..., m̂[L-1],       c     ]
     // -----------------------------------------------------------------------
-    let mut c2_points: Vec<G1Affine> =
-        Vec::with_capacity(2 + proof.m_hats.len() + 1);
-    let mut c2_scalars: Vec<Fr> =
-        Vec::with_capacity(2 + proof.m_hats.len() + 1);
+    let mut c2_points: Vec<G1Affine> = Vec::with_capacity(2 + proof.m_hats.len() + 1);
+    let mut c2_scalars: Vec<Fr> = Vec::with_capacity(2 + proof.m_hats.len() + 1);
 
     c2_points.push(proof.d);
     c2_scalars.push(-proof.r3_hat);
@@ -273,6 +306,7 @@ fn compute_fiat_shamir_challenge(
     c1: &G1Affine,
     c2: &G1Affine,
     nonce: &[u8; 32],
+    device_commitment: Option<&G1Affine>,
 ) -> Result<Fr, ZkError> {
     let mut hasher = Sha256::new();
 
@@ -294,6 +328,17 @@ fn compute_fiat_shamir_challenge(
     hasher.update(b"N:");
     hasher.update(nonce);
 
+    if let Some(device_commitment) = device_commitment {
+        hasher.update(b"DEVICE-T:");
+        let mut buf = Vec::new();
+        device_commitment
+            .serialize_compressed(&mut buf)
+            .map_err(|e| {
+                ZkError::CryptoError(format!("device commitment serialization for hash: {e}"))
+            })?;
+        hasher.update(&buf);
+    }
+
     let hash_bytes = hasher.finalize();
     Ok(Fr::from_be_bytes_mod_order(&hash_bytes))
 }
@@ -306,7 +351,7 @@ fn compute_fiat_shamir_challenge(
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{issue, credential_keygen};
+    use zk_authority::{credential_keygen, issue};
     use zk_core::{Attribute, AttributeFieldMeta, CredentialSchema};
     use zk_prover::generate_bbs_proof;
 
@@ -319,9 +364,18 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");

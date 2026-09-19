@@ -50,9 +50,7 @@
 
 use ark_bls12_381::{Fr, G1Affine, G1Projective};
 use ark_ec::{
-    hashing::{
-        curve_maps::wb::WBMap, map_to_curve_hasher::MapToCurveBasedHasher, HashToCurve,
-    },
+    hashing::{curve_maps::wb::WBMap, map_to_curve_hasher::MapToCurveBasedHasher, HashToCurve},
     AffineRepr, CurveGroup,
 };
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
@@ -130,7 +128,7 @@ impl CommitmentParams {
         let h = hasher
             .hash(PEDERSEN_H_DST)
             .map_err(|e| ZkError::CryptoError(format!("hash-to-curve failed: {e:?}")))?;
-            // Note: MapToCurveBasedHasher::hash already returns G1Affine directly.
+        // Note: MapToCurveBasedHasher::hash already returns G1Affine directly.
 
         Ok(Self { g, h })
     }
@@ -171,6 +169,11 @@ impl Default for CommitmentParams {
 pub struct BlindingFactor(pub(crate) Fr);
 
 impl BlindingFactor {
+    /// Construct the zero blinding used when linking a public device-key hash.
+    pub fn zero() -> Self {
+        Self(Fr::from(0u64))
+    }
+
     /// Generate a fresh random blinding factor from a cryptographically
     /// secure random number generator.
     ///
@@ -271,11 +274,7 @@ impl Commitment {
     /// in projective space, then convert back to affine at the end. The final
     /// `into_affine()` call performs the expensive modular inversion once,
     /// amortising the cost over both multiplications.
-    pub fn commit(
-        params: &CommitmentParams,
-        value: &Fr,
-        blinding: &BlindingFactor,
-    ) -> Self {
+    pub fn commit(params: &CommitmentParams, value: &Fr, blinding: &BlindingFactor) -> Self {
         // Convert generators to projective for efficient arithmetic.
         let g_proj = G1Projective::from(params.g);
         let h_proj = G1Projective::from(params.h);
@@ -309,9 +308,8 @@ impl Commitment {
 
     /// Deserialize a commitment from compressed bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
-        let point = G1Affine::deserialize_compressed(bytes).map_err(|e| {
-            ZkError::CryptoError(format!("commitment deserialization failed: {e}"))
-        })?;
+        let point = G1Affine::deserialize_compressed(bytes)
+            .map_err(|e| ZkError::CryptoError(format!("commitment deserialization failed: {e}")))?;
         Ok(Self(point))
     }
 
@@ -427,8 +425,8 @@ mod tests {
         let c2 = Commitment::commit(&params, &v2, &b2);
 
         // Add the two commitments as curve points.
-        let c_sum_point = (G1Projective::from(*c1.inner()) + G1Projective::from(*c2.inner()))
-            .into_affine();
+        let c_sum_point =
+            (G1Projective::from(*c1.inner()) + G1Projective::from(*c2.inner())).into_affine();
 
         // Commit to the sum of the values with the sum of the blinding factors.
         let v_sum = v1 + v2;
@@ -451,7 +449,11 @@ mod tests {
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &Fr::zero(), &blinding);
         let bytes = commitment.to_bytes().expect("serialization must succeed");
-        assert_eq!(bytes.len(), 48, "zero-value commitment must still be 48 bytes");
+        assert_eq!(
+            bytes.len(),
+            48,
+            "zero-value commitment must still be 48 bytes"
+        );
         // Verify round-trip is lossless.
         let restored = Commitment::from_bytes(&bytes).expect("deserialization must succeed");
         assert_eq!(commitment, restored);
@@ -480,6 +482,9 @@ mod tests {
         let mut rng = thread_rng();
         let b1 = BlindingFactor::random(&mut rng);
         let b2 = BlindingFactor::random(&mut rng);
-        assert_ne!(b1.0, b2.0, "consecutive random blinding factors must differ");
+        assert_ne!(
+            b1.0, b2.0,
+            "consecutive random blinding factors must differ"
+        );
     }
 }
