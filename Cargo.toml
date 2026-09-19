@@ -21,7 +21,13 @@ resolver = "2"
 # serde + serde_cbor: CBOR (Concise Binary Object Representation) is used
 # instead of JSON because it is binary-compact — critical for fitting proof
 # packets into QR codes (FR-7a). serde provides the derive macros.
+#
+# serde_bytes: required for CBOR to encode G1 curve points as compact byte-
+# strings rather than arrays of integers. Pinned at the workspace level because
+# it is a wire-format commitment (ADR-0002): a silent version change could alter
+# the CBOR encoding and break interoperability between Prover and Verifier.
 serde       = { version = "=1.0.219", features = ["derive"] }
+serde_bytes = "=0.11.17"
 cbor4ii     = { version = "=0.3.3", features = ["serde1", "use_std"] }
 
 # --- Error handling ---

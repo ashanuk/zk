@@ -109,8 +109,8 @@ pub fn verify_range_proof(
 /// - `pk`:    the Authority's public key.
 /// - `proof`: the `BbsProof` received from the Prover.
 /// - `nonce`: the raw nonce bytes that were embedded in the `ProofRequest`.
-///   The caller is responsible for extracting this from the packet
-///   and must have already consumed it from the `NonceStore`.
+///            The caller is responsible for extracting this from the packet
+///            and must have already consumed it from the `NonceStore`.
 ///
 /// # Returns
 ///
@@ -218,7 +218,10 @@ fn verify_bbs_proof_internal(
     let neg_a_prime: G1Affine = (-G1Projective::from(proof.a_prime)).into_affine();
     let g2 = G2Affine::generator();
 
-    let pairing_result = Bls12_381::multi_pairing([proof.a_bar, neg_a_prime], [g2, pk.w]);
+    let pairing_result = Bls12_381::multi_pairing(
+        [proof.a_bar, neg_a_prime],
+        [g2, pk.w],
+    );
 
     // The multi_pairing must equal the GT identity (additive zero) for the
     // equation e(Abar, G2) == e(A', w) to hold.
@@ -256,8 +259,10 @@ fn verify_bbs_proof_internal(
     // Points:  [D,        h0,           h[0],       ..., h[L-1],       P1    ]
     // Scalars: [-r̂3,     ŝ,            m̂[0],      ..., m̂[L-1],       c     ]
     // -----------------------------------------------------------------------
-    let mut c2_points: Vec<G1Affine> = Vec::with_capacity(2 + proof.m_hats.len() + 1);
-    let mut c2_scalars: Vec<Fr> = Vec::with_capacity(2 + proof.m_hats.len() + 1);
+    let mut c2_points: Vec<G1Affine> =
+        Vec::with_capacity(2 + proof.m_hats.len() + 1);
+    let mut c2_scalars: Vec<Fr> =
+        Vec::with_capacity(2 + proof.m_hats.len() + 1);
 
     c2_points.push(proof.d);
     c2_scalars.push(-proof.r3_hat);
@@ -349,7 +354,7 @@ fn compute_fiat_shamir_challenge(
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{credential_keygen, issue};
+    use zk_authority::{issue, credential_keygen};
     use zk_core::{Attribute, AttributeFieldMeta, CredentialSchema};
     use zk_prover::generate_bbs_proof;
 
@@ -362,18 +367,9 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta {
-                    name: "dob".into(),
-                    range_provable: true,
-                },
-                AttributeFieldMeta {
-                    name: "nic".into(),
-                    range_provable: false,
-                },
-                AttributeFieldMeta {
-                    name: "name".into(),
-                    range_provable: false,
-                },
+                AttributeFieldMeta { name: "dob".into(), range_provable: true },
+                AttributeFieldMeta { name: "nic".into(), range_provable: false },
+                AttributeFieldMeta { name: "name".into(), range_provable: false },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");

@@ -6,7 +6,7 @@
 //!
 //! - **FR-2** — Selective disclosure: BBS+ Proof-of-Knowledge.
 //! - **FR-3** — Nonce binding via Fiat-Shamir challenge.
-//! - **FR-4** — Range proofs: bit-decomposition OR-proofs.
+//! - **FR-4** — Range proofs: logarithmic Bulletproof inner-product arguments.
 //! - **FR-9** — Full ProofPacket assembly with value-linking proof.
 
 pub mod bbs_proof;
@@ -20,5 +20,7 @@ pub use device::{DeviceProof, DeviceSecretKey};
 pub use link::{generate_linking_proof, verify_linking_proof, LinkingProof};
 pub use packet::{assemble_proof_packet, assemble_proof_packet_with_device, AssembledPacket, PredicateProofBundle};
 pub use range_proof::{
-    prove_range, verify_range_proof, BitCommitmentProof, RangeProof, RangeProofInput,
+	prove_aggregated_range, verify_aggregated_range, AggregatedRangeProof, prove_range,
+	verify_range_proof, BitCommitmentProof, RangeProof,
 };
+

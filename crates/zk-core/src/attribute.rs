@@ -255,11 +255,7 @@ mod tests {
         for bad in bad_dates {
             let attr = Attribute::Date(bad.into());
             let result = attr.to_scalar("dob");
-            assert!(
-                result.is_err(),
-                "malformed date '{}' must return an error",
-                bad
-            );
+            assert!(result.is_err(), "malformed date '{}' must return an error", bad);
         }
     }
 
@@ -336,10 +332,7 @@ mod tests {
             Attribute::Boolean(true),
         ];
         for attr in non_dates {
-            assert!(
-                attr.age_in_years("dob").is_err(),
-                "age_in_years must reject non-Date"
-            );
+            assert!(attr.age_in_years("dob").is_err(), "age_in_years must reject non-Date");
         }
     }
 
@@ -349,11 +342,7 @@ mod tests {
         // produce a positive age less than 200 years.
         let attr = Attribute::Date("1990-01-01".into());
         let age = attr.age_in_years("dob").expect("must compute age");
-        assert!(
-            age > 0 && age < 200,
-            "age must be a sane positive value, got {}",
-            age
-        );
+        assert!(age > 0 && age < 200, "age must be a sane positive value, got {}", age);
     }
 
     #[test]

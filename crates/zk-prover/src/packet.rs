@@ -40,13 +40,14 @@ use serde::{Deserialize, Serialize};
 
 use zk_authority::keys::CredentialPublicKey;
 use zk_core::{
-    Attribute, BlindingFactor, Commitment, CommitmentParams, Credential, CredentialSchema,
-    Predicate, PredicateOp, ZkError,
+    Attribute, BlindingFactor, Commitment, CommitmentParams,
+    Credential, CredentialSchema, Predicate, PredicateOp, ZkError,
 };
 
-use crate::bbs_proof::{generate_bbs_proof, BbsProof};
+use crate::bbs_proof::{generate_bbs_proof, generate_bbs_proof_with_device_commitment, BbsProof};
+use crate::device::{DeviceProof, DeviceSecretKey};
 use crate::link::{generate_linking_proof, LinkingProof};
-use crate::range_proof::{prove_range, RangeProof, RangeProofInput};
+use crate::range_proof::{prove_aggregated_range, AggregatedRangeProof, RangeProof};
 
 // ============================================================================
 // AssembledPacket — the rich in-memory proof before serialization
@@ -64,6 +65,13 @@ pub struct AssembledPacket {
 
     /// Per-predicate proofs, in the same order as the `ProofRequest.predicates`.
     pub predicate_proofs: Vec<PredicateProofBundle>,
+
+    /// One shared range transcript for all predicate commitments.
+    pub aggregate_range_proof: Option<AggregatedRangeProof>,
+
+    /// Nonce-bound proof that the holder controls the signed device key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_proof: Option<DeviceProof>,
 
     /// The nonce from the `ProofRequest` (echoed back for the Verifier).
     pub nonce: [u8; 32],
@@ -144,6 +152,35 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
     params: &CommitmentParams,
     rng: &mut R,
 ) -> Result<AssembledPacket, ZkError> {
+    assemble_proof_packet_internal(pk, credential, schema, predicates, nonce, params, rng, None)
+}
+
+/// Assemble a packet with a hardware-backed device-key proof.
+pub fn assemble_proof_packet_with_device<R: RngCore + CryptoRng>(
+    pk: &CredentialPublicKey,
+    credential: &Credential,
+    schema: &CredentialSchema,
+    predicates: &[Predicate],
+    nonce: &[u8; 32],
+    params: &CommitmentParams,
+    device_secret_key: &DeviceSecretKey,
+    rng: &mut R,
+) -> Result<AssembledPacket, ZkError> {
+    assemble_proof_packet_internal(
+        pk, credential, schema, predicates, nonce, params, rng, Some(device_secret_key),
+    )
+}
+
+fn assemble_proof_packet_internal<R: RngCore + CryptoRng>(
+    pk: &CredentialPublicKey,
+    credential: &Credential,
+    schema: &CredentialSchema,
+    predicates: &[Predicate],
+    nonce: &[u8; 32],
+    params: &CommitmentParams,
+    rng: &mut R,
+    device_secret_key: Option<&DeviceSecretKey>,
+) -> Result<AssembledPacket, ZkError> {
     // ----- Guard: credential must not be expired -----
     if !credential.is_valid_at(Utc::now()) {
         return Err(ZkError::CredentialExpired);
@@ -156,23 +193,91 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
     // The BBS+ challenge (Fiat-Shamir scalar) is the shared anchor that
     // all subsequent linking proofs bind to.
     // -----------------------------------------------------------------------
-    let bbs_proof = generate_bbs_proof(pk, credential, nonce, rng)?;
+    let device_draft = device_secret_key.map(|key| key.commitment(rng));
+    let bbs_proof = match &device_draft {
+        Some((commitment, _)) => {
+            generate_bbs_proof_with_device_commitment(pk, credential, nonce, commitment, rng)?
+        }
+        None => generate_bbs_proof(pk, credential, nonce, rng)?,
+    };
 
     // -----------------------------------------------------------------------
     // Step 2 — For each predicate, generate range proof + linking proof.
     // -----------------------------------------------------------------------
     let mut predicate_proofs: Vec<PredicateProofBundle> = Vec::with_capacity(predicates.len());
+    let mut prepared = Vec::with_capacity(predicates.len());
 
     for predicate in predicates {
-        let bundle = prove_predicate(
-            credential, schema, predicate, &bbs_proof, nonce, params, rng,
+        let item = prove_predicate(
+            pk, credential, schema, predicate, &bbs_proof, nonce, params, rng,
         )?;
-        predicate_proofs.push(bundle);
+        prepared.push(item);
     }
+
+    let n_bits = prepared
+        .iter()
+        .filter_map(|item| item.range.as_ref().map(|range| range.n_bits))
+        .max()
+        .unwrap_or(1);
+    for item in &prepared {
+        predicate_proofs.push(PredicateProofBundle {
+            predicate: item.bundle.predicate.clone(),
+            range_proof: None,
+            linking_proof: item.bundle.linking_proof.clone(),
+            disclosed_scalar_bytes: item.bundle.disclosed_scalar_bytes.clone(),
+        });
+    }
+    let ranges: Vec<&PreparedRange> = prepared
+        .iter()
+        .filter_map(|item| item.range.as_ref())
+        .collect();
+    let aggregate_range_proof = if ranges.is_empty() {
+        None
+    } else {
+        Some(prove_aggregated_range(
+            params,
+            &ranges.iter().map(|item| item.value).collect::<Vec<_>>(),
+            &ranges.iter().map(|item| item.blinding.clone()).collect::<Vec<_>>(),
+            &ranges.iter().map(|item| item.commitment.clone()).collect::<Vec<_>>(),
+            &ranges.iter().map(|item| item.lower_bound).collect::<Vec<_>>(),
+            n_bits,
+            nonce,
+            rng,
+        )?)
+    };
+
+    let device_proof = match (device_secret_key, device_draft) {
+        (Some(key), Some((commitment, witness))) => {
+            let device_attr = credential.attributes.last().ok_or_else(|| {
+                ZkError::CryptoError("device-bound credential is missing device attribute".into())
+            })?;
+            let device_scalar = device_attr.to_scalar("device_pk")?;
+            let zero_blinding = BlindingFactor::zero();
+            let device_commitment = Commitment::commit(params, &device_scalar, &zero_blinding);
+            let linking_proof = generate_linking_proof(
+                &bbs_proof,
+                &device_commitment,
+                &zero_blinding,
+                &device_scalar,
+                pk.attribute_count - 1,
+                params,
+                rng,
+            )?;
+            Some(DeviceProof {
+                public_key: key.public_key(),
+                commitment,
+                response: key.response(witness, bbs_proof.challenge),
+                linking_proof,
+            })
+        }
+        _ => None,
+    };
 
     Ok(AssembledPacket {
         bbs_proof,
         predicate_proofs,
+        aggregate_range_proof,
+        device_proof,
         nonce: *nonce,
         credential_id: credential.id.clone(),
         expires_at: credential.expires_at,
@@ -201,14 +306,19 @@ pub fn assemble_proof_packet<R: RngCore + CryptoRng>(
 /// is established by the proof structure and the schema, not by an additional
 /// cryptographic proof — in this architecture they are proven independently.
 fn prove_predicate<R: RngCore + CryptoRng>(
+    _pk: &CredentialPublicKey,
     credential: &Credential,
     schema: &CredentialSchema,
     predicate: &Predicate,
     bbs_proof: &BbsProof,
-    nonce: &[u8; 32],
+    // NOTE: _nonce is intentionally unused here. The nonce is forwarded by the
+    // caller (assemble_proof_packet_internal) directly to prove_aggregated_range,
+    // which embeds it in the Bulletproof Fiat-Shamir transcript. There is no
+    // per-predicate nonce binding at this level — one nonce covers the whole packet.
+    _nonce: &[u8; 32],
     params: &CommitmentParams,
     rng: &mut R,
-) -> Result<PredicateProofBundle, ZkError> {
+) -> Result<PreparedPredicate, ZkError> {
     // ----- Resolve predicate field to a schema index -----
     let attr_index = schema
         .fields
@@ -246,18 +356,19 @@ fn prove_predicate<R: RngCore + CryptoRng>(
                     predicate.field
                 )));
             }
-
             // Serialize the disclosed scalar for the Verifier
             let mut scalar_bytes = Vec::new();
-            attr_scalar
-                .serialize_compressed(&mut scalar_bytes)
+            attr_scalar.serialize_compressed(&mut scalar_bytes)
                 .map_err(|e| ZkError::CryptoError(format!("scalar serialization failed: {e}")))?;
 
-            Ok(PredicateProofBundle {
-                predicate: predicate.clone(),
-                range_proof: None,
-                linking_proof: None,
-                disclosed_scalar_bytes: Some(scalar_bytes),
+            Ok(PreparedPredicate {
+                bundle: PredicateProofBundle {
+                    predicate: predicate.clone(),
+                    range_proof: None,
+                    linking_proof: None,
+                    disclosed_scalar_bytes: Some(scalar_bytes),
+                },
+                range: None,
             })
         }
         PredicateOp::AgeAtLeast | PredicateOp::IntegerAtLeast => {
@@ -271,62 +382,55 @@ fn prove_predicate<R: RngCore + CryptoRng>(
                 )));
             }
 
-            // ----- Compute the numeric value for the range proof -----
             let (value_u64, lower_bound, _cutoff_days) = compute_range_value(attr, predicate)?;
-
-            // ----- Blinding Factor Synchronization -----
             let shared_blinding = BlindingFactor::random(rng);
-
-            // ----- Commitment for the range proof: commits to value_u64 -----
             use ark_bls12_381::Fr;
             let value_scalar = Fr::from(value_u64);
             let range_commitment = Commitment::commit(params, &value_scalar, &shared_blinding);
-
-            // ----- Range proof: proves value_u64 >= lower_bound -----
-            let n_bits = required_bits(value_u64.saturating_sub(lower_bound).max(1));
-            let range_proof = prove_range(
-                RangeProofInput {
-                    params,
-                    value: value_u64,
-                    blinding: &shared_blinding,
-                    commitment: &range_commitment,
-                    lower_bound,
-                    n_bits,
-                    nonce,
-                },
-                rng,
-            )?;
-
-            // ----- Commitment for linking: commits to the raw BBS+ attribute scalar -----
             let attr_scalar = attr.to_scalar("attr")?;
-
             let link_blinding = match predicate.op {
                 PredicateOp::AgeAtLeast => shared_blinding.negate(),
                 PredicateOp::IntegerAtLeast => shared_blinding.clone(),
-                PredicateOp::TextEquals => unreachable!(), // handled above
+                PredicateOp::TextEquals => unreachable!(),
             };
-
             let link_commitment = Commitment::commit(params, &attr_scalar, &link_blinding);
-
             let linking_proof = generate_linking_proof(
-                bbs_proof,
-                &link_commitment,
-                &link_blinding,
-                &attr_scalar,
-                attr_index,
-                params,
-                rng,
+                bbs_proof, &link_commitment, &link_blinding, &attr_scalar, attr_index, params, rng,
             )?;
+            let n_bits = required_bits(value_u64.saturating_sub(lower_bound).max(1));
 
-            Ok(PredicateProofBundle {
-                predicate: predicate.clone(),
-                range_proof: Some(range_proof),
-                linking_proof: Some(linking_proof),
-                disclosed_scalar_bytes: None,
+            Ok(PreparedPredicate {
+                bundle: PredicateProofBundle {
+                    predicate: predicate.clone(),
+                    range_proof: None,
+                    linking_proof: Some(linking_proof),
+                    disclosed_scalar_bytes: None,
+                },
+                range: Some(PreparedRange {
+                    value: value_u64,
+                    lower_bound,
+                    n_bits,
+                    blinding: shared_blinding,
+                    commitment: range_commitment,
+                }),
             })
         }
     }
 }
+
+struct PreparedPredicate {
+    bundle: PredicateProofBundle,
+    range: Option<PreparedRange>,
+}
+
+struct PreparedRange {
+    value: u64,
+    lower_bound: u64,
+    n_bits: usize,
+    blinding: BlindingFactor,
+    commitment: Commitment,
+}
+
 
 /// Determine the numeric value and lower bound for a predicate.
 ///
@@ -341,10 +445,7 @@ fn prove_predicate<R: RngCore + CryptoRng>(
 ///
 /// Returns `(value, lower_bound, cutoff_days)` where the range proof proves `value ≥ lower_bound`.
 /// For DOB we flip the comparison so the returned tuple is in the same direction.
-fn compute_range_value(
-    attr: &Attribute,
-    predicate: &Predicate,
-) -> Result<(u64, u64, Option<u64>), ZkError> {
+fn compute_range_value(attr: &Attribute, predicate: &Predicate) -> Result<(u64, u64, Option<u64>), ZkError> {
     use chrono::{Datelike, NaiveDate, Utc};
     match &predicate.op {
         PredicateOp::AgeAtLeast => {
@@ -360,11 +461,7 @@ fn compute_range_value(
                     }
                     days as u64
                 }
-                _ => {
-                    return Err(ZkError::CryptoError(
-                        "AgeAtLeast needs a Date attribute".into(),
-                    ))
-                }
+                _ => return Err(ZkError::CryptoError("AgeAtLeast needs a Date attribute".into())),
             };
 
             // Compute the cutoff date = today minus threshold_years.
@@ -375,14 +472,16 @@ fn compute_range_value(
             let today = Utc::now().date_naive();
             let threshold = predicate.threshold as i32;
             // Cutoff date: exact birthday threshold_years ago.
-            let cutoff =
-                NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), today.day())
-                    .unwrap_or_else(|| {
-                        // Feb 29 edge case: if today is Feb 29 and we subtract years,
-                        // fall back to Feb 28 of that year.
-                        NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), 28)
-                            .unwrap()
-                    });
+            let cutoff = NaiveDate::from_ymd_opt(
+                today.year() - threshold,
+                today.month(),
+                today.day(),
+            )
+            .unwrap_or_else(|| {
+                // Feb 29 edge case: if today is Feb 29 and we subtract years,
+                // fall back to Feb 28 of that year.
+                NaiveDate::from_ymd_opt(today.year() - threshold, today.month(), 28).unwrap()
+            });
             let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
             let cutoff_days = cutoff.signed_duration_since(epoch).num_days() as u64;
 
@@ -401,23 +500,18 @@ fn compute_range_value(
         PredicateOp::IntegerAtLeast => {
             // Integer attribute — value and threshold are in the same units.
             let v = match attr {
-                Attribute::Integer(n) => *n,
-                _ => {
-                    return Err(ZkError::CryptoError(
-                        "IntegerAtLeast needs an Integer attribute".into(),
-                    ))
-                }
+                Attribute::Integer(n) => *n as u64,
+                _ => return Err(ZkError::CryptoError("IntegerAtLeast needs an Integer attribute".into())),
             };
             Ok((v, predicate.threshold, None))
         }
         PredicateOp::TextEquals => {
             // TextEquals does not use range proofs — this should never be called.
-            Err(ZkError::CryptoError(
-                "TextEquals does not use range proofs".into(),
-            ))
+            Err(ZkError::CryptoError("TextEquals does not use range proofs".into()))
         }
     }
 }
+
 
 /// Compute the minimum number of bits needed to represent `value` in binary.
 ///
@@ -445,7 +539,7 @@ fn required_bits(value: u64) -> usize {
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{credential_keygen, issue};
+    use zk_authority::{issue, credential_keygen};
     use zk_core::{AttributeFieldMeta, CredentialSchema};
 
     fn setup() -> (
@@ -459,22 +553,13 @@ mod tests {
         let attrs = vec![
             Attribute::Date("1998-05-15".into()), // index 0: DOB (range-provable)
             Attribute::Text("199812345V".into()), // index 1: NIC
-            Attribute::Text("Alice".into()),      // index 2: Name
+            Attribute::Text("Alice".into()),       // index 2: Name
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta {
-                    name: "dob".into(),
-                    range_provable: true,
-                },
-                AttributeFieldMeta {
-                    name: "nic".into(),
-                    range_provable: false,
-                },
-                AttributeFieldMeta {
-                    name: "name".into(),
-                    range_provable: false,
-                },
+                AttributeFieldMeta { name: "dob".into(), range_provable: true },
+                AttributeFieldMeta { name: "nic".into(), range_provable: false },
+                AttributeFieldMeta { name: "name".into(), range_provable: false },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -498,8 +583,9 @@ mod tests {
             expected_text: None,
         };
 
-        let result =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
         assert!(result.is_ok(), "packet assembly must succeed: {:?}", result);
     }
 
@@ -519,8 +605,9 @@ mod tests {
             expected_text: None,
         };
 
-        let result =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
         assert!(
             matches!(result, Err(ZkError::CredentialExpired)),
             "expired credential must be rejected at assembly time"
@@ -540,8 +627,9 @@ mod tests {
             expected_text: None,
         };
 
-        let result =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
         assert!(result.is_err(), "non-range-provable field must be rejected");
     }
 
@@ -557,8 +645,9 @@ mod tests {
             expected_text: None,
         };
 
-        let result =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng);
+        let result = assemble_proof_packet(
+            &pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng,
+        );
         assert!(
             matches!(result, Err(ZkError::CryptoError(..))),
             "unknown field must return CryptoError"
@@ -568,7 +657,7 @@ mod tests {
     #[test]
     fn multiple_predicates_assembled_correctly() {
         let mut rng = thread_rng();
-
+        
         let attrs = vec![
             Attribute::Date("1998-05-15".into()),
             Attribute::Text("199812345V".into()),
@@ -577,22 +666,10 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta {
-                    name: "dob".into(),
-                    range_provable: true,
-                },
-                AttributeFieldMeta {
-                    name: "nic".into(),
-                    range_provable: false,
-                },
-                AttributeFieldMeta {
-                    name: "name".into(),
-                    range_provable: false,
-                },
-                AttributeFieldMeta {
-                    name: "income".into(),
-                    range_provable: true,
-                },
+                AttributeFieldMeta { name: "dob".into(), range_provable: true },
+                AttributeFieldMeta { name: "nic".into(), range_provable: false },
+                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta { name: "income".into(), range_provable: true },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -616,9 +693,9 @@ mod tests {
             },
         ];
 
-        let packet =
-            assemble_proof_packet(&pk, &cred, &schema, &predicates, &nonce, &params, &mut rng)
-                .expect("multi-predicate assembly must succeed");
+        let packet = assemble_proof_packet(
+            &pk, &cred, &schema, &predicates, &nonce, &params, &mut rng,
+        ).expect("multi-predicate assembly must succeed");
 
         // The packet must contain 2 predicate proofs (one per predicate)
         assert_eq!(packet.predicate_proofs.len(), 2);
@@ -631,12 +708,10 @@ mod tests {
         let mut rng = thread_rng();
         let (pk, cred, schema, params, nonce) = setup();
 
-        let packet = assemble_proof_packet(&pk, &cred, &schema, &[], &nonce, &params, &mut rng)
-            .expect("zero-predicate assembly must succeed");
+        let packet = assemble_proof_packet(
+            &pk, &cred, &schema, &[], &nonce, &params, &mut rng,
+        ).expect("zero-predicate assembly must succeed");
 
-        assert!(
-            packet.predicate_proofs.is_empty(),
-            "no predicate proofs should be generated"
-        );
+        assert!(packet.predicate_proofs.is_empty(), "no predicate proofs should be generated");
     }
 }

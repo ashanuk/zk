@@ -1,14 +1,19 @@
-use cbor4ii::serde::{from_slice, to_vec};
 use rand::thread_rng;
+use cbor4ii::serde::{from_slice, to_vec};
 
-use zk_authority::{issuance::issue, keys::credential_keygen};
 use zk_core::{
-    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
-    ZkError,
+    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp, ZkError
 };
-use zk_prover::packet::assemble_proof_packet;
-use zk_prover::AssembledPacket;
-use zk_verifier::{nonce::NonceStore, packet_verify::verify_assembled_packet};
+use zk_authority::{
+    issuance::{issue, issue_with_device_key},
+    keys::credential_keygen,
+};
+use zk_prover::packet::{assemble_proof_packet, assemble_proof_packet_with_device};
+use zk_prover::{AssembledPacket, DeviceSecretKey};
+use zk_verifier::{
+    nonce::NonceStore,
+    packet_verify::verify_assembled_packet,
+};
 
 #[test]
 fn test_end_to_end_lifecycle() {
@@ -21,23 +26,13 @@ fn test_end_to_end_lifecycle() {
     // We define a schema with 3 attributes: Name, DOB, Income
     let schema = CredentialSchema {
         fields: vec![
-            AttributeFieldMeta {
-                name: "name".into(),
-                range_provable: false,
-            },
-            AttributeFieldMeta {
-                name: "dob".into(),
-                range_provable: true,
-            },
-            AttributeFieldMeta {
-                name: "income".into(),
-                range_provable: true,
-            },
+            AttributeFieldMeta { name: "name".into(), range_provable: false },
+            AttributeFieldMeta { name: "dob".into(), range_provable: true },
+            AttributeFieldMeta { name: "income".into(), range_provable: true },
         ],
     };
 
-    let (sk, pk) =
-        credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
 
     // =========================================================================
     // 2. Issuance (Authority -> User)
@@ -110,32 +105,24 @@ fn test_end_to_end_lifecycle() {
     // 5. Serialization & Transport (FR-7a QR Code Simulation)
     // =========================================================================
     let packet_bytes = to_vec(Vec::new(), &packet).expect("CBOR serialization failed");
-
-    // Currently, our RangeProof uses a linear OR-proof which is ~O(n).
-    // A fully optimized Bulletproof with Inner-Product Argument is O(log n) and ~672 bytes.
-    // Therefore, our packet is currently ~11KB instead of ~2KB.
-    // For FR-7a, we either need animated QR chunking or an upgraded Bulletproofs implementation.
-    println!("Serialized Proof Packet Size: {} bytes (requires animated QR / chunking until Bulletproof IPA is implemented)", packet_bytes.len());
+    
     assert!(
-        packet_bytes.len() < 20000,
-        "Packet is exceptionally large: {} bytes",
+        packet_bytes.len() < 2500,
+        "Proof packet exceeds the single-frame QR target: {} bytes",
         packet_bytes.len()
     );
 
-    let received_packet: AssembledPacket =
-        from_slice(&packet_bytes).expect("CBOR deserialization failed");
+    let received_packet: AssembledPacket = from_slice(&packet_bytes).expect("CBOR deserialization failed");
 
     // =========================================================================
     // 6. Verification (Verifier)
     // =========================================================================
     // First, Verifier checks and consumes the nonce to prevent replay.
-    nonce_store
-        .consume(&received_packet.nonce)
-        .expect("Nonce rejected");
+    nonce_store.consume(&received_packet.nonce).expect("Nonce rejected");
 
     // Then, Verifier verifies the cryptographic proofs.
-    let verify_results =
-        verify_assembled_packet(&pk, &received_packet, &params).expect("Verification must succeed");
+    let verify_results = verify_assembled_packet(&pk, &received_packet, &params)
+        .expect("Verification must succeed");
 
     assert_eq!(verify_results.len(), 3);
     assert!(verify_results[0], "DOB predicate should pass");
@@ -151,5 +138,127 @@ fn test_end_to_end_lifecycle() {
     assert!(
         matches!(replay_result, Err(ZkError::InvalidNonce { .. })),
         "Replay attack was not prevented!"
+    );
+}
+
+#[test]
+fn device_bound_proof_rejects_wrong_public_key() {
+    let mut rng = thread_rng();
+    let params = CommitmentParams::default();
+    let schema = CredentialSchema {
+        fields: vec![
+            AttributeFieldMeta { name: "name".into(), range_provable: false },
+            AttributeFieldMeta { name: "device_pk".into(), range_provable: false },
+        ],
+    };
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
+    let device_key = DeviceSecretKey::generate(&mut rng);
+    let credential = issue_with_device_key(
+        &sk,
+        &pk,
+        &schema,
+        vec![Attribute::Text("Alice".into())],
+        &device_key.public_key(),
+        "DEVICE-CRED",
+        1,
+        &mut rng,
+    )
+    .expect("device-bound issuance");
+    let nonce = [19u8; 32];
+    let mut packet = assemble_proof_packet_with_device(
+        &pk,
+        &credential,
+        &schema,
+        &[],
+        &nonce,
+        &params,
+        &device_key,
+        &mut rng,
+    )
+    .expect("device-bound proof");
+    assert!(verify_assembled_packet(&pk, &packet, &params).is_ok());
+
+    let wrong_key = DeviceSecretKey::generate(&mut rng);
+    packet.device_proof.as_mut().unwrap().public_key = wrong_key.public_key();
+    assert!(verify_assembled_packet(&pk, &packet, &params).is_err());
+}
+
+#[test]
+fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
+    // This test exercises the hardest attacker path: instead of naively swapping
+    // the public_key field (which is rejected at the commitment mismatch check,
+    // step 4), the attacker assembles a *complete and internally consistent*
+    // proof for their own device key.
+    //
+    // The attacker is rejected at step 5 (verify_linking_proof) because the
+    // BBS+ proof was generated for the *legitimate* device key attribute, which
+    // was Authority-signed into the credential. The attacker's linking_proof
+    // commits to a different scalar, which breaks the BBS+ binding.
+    let mut rng = thread_rng();
+    let params = CommitmentParams::default();
+    let schema = CredentialSchema {
+        fields: vec![
+            AttributeFieldMeta { name: "name".into(), range_provable: false },
+            AttributeFieldMeta { name: "device_pk".into(), range_provable: false },
+        ],
+    };
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
+
+    // Authority issues a credential binding the *legitimate* device key.
+    let legitimate_key = DeviceSecretKey::generate(&mut rng);
+    let credential = issue_with_device_key(
+        &sk,
+        &pk,
+        &schema,
+        vec![Attribute::Text("Alice".into())],
+        &legitimate_key.public_key(),
+        "DEVICE-CRED",
+        1,
+        &mut rng,
+    )
+    .expect("device-bound issuance");
+
+    let nonce = [21u8; 32];
+
+    // Sanity: the legitimate prover can verify.
+    let legit_packet = assemble_proof_packet_with_device(
+        &pk,
+        &credential,
+        &schema,
+        &[],
+        &nonce,
+        &params,
+        &legitimate_key,
+        &mut rng,
+    )
+    .expect("legitimate device-bound proof");
+    assert!(
+        verify_assembled_packet(&pk, &legit_packet, &params).is_ok(),
+        "legitimate packet must verify"
+    );
+
+    // Attacker: generates their own device key and assembles a fully valid,
+    // internally-consistent proof for it. The attacker does NOT have access to
+    // the Authority-signed credential, so they re-use the victim's credential
+    // blob but supply their own device secret key.
+    let attacker_key = DeviceSecretKey::generate(&mut rng);
+    let attacker_packet = assemble_proof_packet_with_device(
+        &pk,
+        &credential,    // same credential blob (no Authority re-signing needed)
+        &schema,
+        &[],
+        &nonce,
+        &params,
+        &attacker_key,  // attacker's own key — produces fresh, valid Schnorr proof
+        &mut rng,
+    )
+    .expect("attacker packet assembly must not error locally");
+
+    // Rejected: the BBS+ proof was generated for the legitimate key's scalar.
+    // The attacker's linking_proof.commitment encodes a different scalar, so
+    // verify_linking_proof fails regardless of the Schnorr proof's validity.
+    assert!(
+        verify_assembled_packet(&pk, &attacker_packet, &params).is_err(),
+        "attacker with a fresh Schnorr proof for their own key must be rejected"
     );
 }

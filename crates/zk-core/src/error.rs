@@ -28,6 +28,7 @@ pub enum ZkError {
     // -----------------------------------------------------------------
     // Verification errors — all surface identically to external callers
     // -----------------------------------------------------------------
+
     /// Proof verification failed.
     ///
     /// Intentionally opaque. Do NOT add detail variants here.
@@ -38,6 +39,7 @@ pub enum ZkError {
     // -----------------------------------------------------------------
     // Credential lifecycle errors
     // -----------------------------------------------------------------
+
     /// The credential's expiry date has passed.
     /// The Prover must re-enrol to get a fresh credential from the Authority.
     #[error("Credential has expired")]
@@ -51,6 +53,7 @@ pub enum ZkError {
     // -----------------------------------------------------------------
     // Nonce errors
     // -----------------------------------------------------------------
+
     /// The nonce embedded in the proof is unknown, expired, or already used.
     ///
     /// This is the replay prevention error (FR-6). A fresh session must be
@@ -64,6 +67,7 @@ pub enum ZkError {
     // -----------------------------------------------------------------
     // Attribute / encoding errors
     // -----------------------------------------------------------------
+
     /// An attribute value could not be encoded into a BLS12-381 scalar.
     /// This should not occur with well-formed credential data.
     #[error("Attribute encoding failed for field '{field}': {reason}")]
@@ -86,6 +90,7 @@ pub enum ZkError {
     // -----------------------------------------------------------------
     // Serialization errors
     // -----------------------------------------------------------------
+
     /// CBOR serialization or deserialization of a proof packet failed.
     #[error("Serialization error: {0}")]
     SerializationError(String),
@@ -93,6 +98,7 @@ pub enum ZkError {
     // -----------------------------------------------------------------
     // Cryptographic primitive errors
     // -----------------------------------------------------------------
+
     /// An arkworks cryptographic operation returned an unexpected error.
     /// This wraps low-level errors that are not expected under normal
     /// operation and indicate either a bug or data corruption.
