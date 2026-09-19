@@ -49,7 +49,7 @@ fn test_no_clippy_suppressions_in_workspace() {
 
     // Check all crates in the workspace
     let crates = ["zk-core", "zk-authority", "zk-prover", "zk-verifier"];
-    
+
     // We are running from within crates/zk-verifier usually, so workspace root is ../..
     // However, cargo test could run from workspace root or crate root.
     let workspace_root = if Path::new("crates").exists() {

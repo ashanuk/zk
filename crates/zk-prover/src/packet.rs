@@ -47,7 +47,9 @@ use zk_core::{
 use crate::bbs_proof::{generate_bbs_proof, generate_bbs_proof_with_device_commitment, BbsProof};
 use crate::device::{DeviceProof, DeviceSecretKey};
 use crate::link::{generate_linking_proof, LinkingProof};
-use crate::range_proof::{prove_aggregated_range, AggregatedRangeProof, AggregateRangeProofInput, RangeProof};
+use crate::range_proof::{
+    prove_aggregated_range, AggregateRangeProofInput, AggregatedRangeProof, RangeProof,
+};
 
 // ============================================================================
 // AssembledPacket — the rich in-memory proof before serialization
@@ -161,11 +163,7 @@ pub fn assemble_proof_packet_with_device<R: RngCore + CryptoRng>(
     device_secret_key: &DeviceSecretKey,
     rng: &mut R,
 ) -> Result<AssembledPacket, ZkError> {
-    assemble_proof_packet_internal(
-        input,
-        rng,
-        Some(device_secret_key),
-    )
+    assemble_proof_packet_internal(input, rng, Some(device_secret_key))
 }
 
 fn assemble_proof_packet_internal<R: RngCore + CryptoRng>(
@@ -187,16 +185,21 @@ fn assemble_proof_packet_internal<R: RngCore + CryptoRng>(
     // -----------------------------------------------------------------------
     let device_draft = device_secret_key.map(|key| key.commitment(rng));
     let bbs_proof = match &device_draft {
-        Some((commitment, _)) => {
-            generate_bbs_proof_with_device_commitment(input.pk, input.credential, input.nonce, commitment, rng)?
-        }
+        Some((commitment, _)) => generate_bbs_proof_with_device_commitment(
+            input.pk,
+            input.credential,
+            input.nonce,
+            commitment,
+            rng,
+        )?,
         None => generate_bbs_proof(input.pk, input.credential, input.nonce, rng)?,
     };
 
     // -----------------------------------------------------------------------
     // Step 2 — For each predicate, generate range proof + linking proof.
     // -----------------------------------------------------------------------
-    let mut predicate_proofs: Vec<PredicateProofBundle> = Vec::with_capacity(input.predicates.len());
+    let mut predicate_proofs: Vec<PredicateProofBundle> =
+        Vec::with_capacity(input.predicates.len());
     let mut prepared = Vec::with_capacity(input.predicates.len());
 
     for predicate in input.predicates {
@@ -265,7 +268,8 @@ fn assemble_proof_packet_internal<R: RngCore + CryptoRng>(
             })?;
             let device_scalar = device_attr.to_scalar("device_pk")?;
             let zero_blinding = BlindingFactor::zero();
-            let device_commitment = Commitment::commit(input.params, &device_scalar, &zero_blinding);
+            let device_commitment =
+                Commitment::commit(input.params, &device_scalar, &zero_blinding);
             let linking_proof = generate_linking_proof(
                 &bbs_proof,
                 &device_commitment,
@@ -336,7 +340,8 @@ fn prove_predicate<R: RngCore + CryptoRng>(
     rng: &mut R,
 ) -> Result<PreparedPredicate, ZkError> {
     // ----- Resolve predicate field to a schema index -----
-    let attr_index = input.schema
+    let attr_index = input
+        .schema
         .fields
         .iter()
         .position(|f| f.name == input.predicate.field)
@@ -399,11 +404,13 @@ fn prove_predicate<R: RngCore + CryptoRng>(
                 )));
             }
 
-            let (value_u64, lower_bound, _cutoff_days) = compute_range_value(attr, input.predicate)?;
+            let (value_u64, lower_bound, _cutoff_days) =
+                compute_range_value(attr, input.predicate)?;
             let shared_blinding = BlindingFactor::random(rng);
             use ark_bls12_381::Fr;
             let value_scalar = Fr::from(value_u64);
-            let range_commitment = Commitment::commit(input.params, &value_scalar, &shared_blinding);
+            let range_commitment =
+                Commitment::commit(input.params, &value_scalar, &shared_blinding);
             let attr_scalar = attr.to_scalar("attr")?;
             let link_blinding = match input.predicate.op {
                 PredicateOp::AgeAtLeast => shared_blinding.negate(),
@@ -789,7 +796,7 @@ mod tests {
             },
             &mut rng,
         )
-                .expect("multi-predicate assembly must succeed");
+        .expect("multi-predicate assembly must succeed");
 
         // The packet must contain 2 predicate proofs (one per predicate)
         assert_eq!(packet.predicate_proofs.len(), 2);
@@ -813,7 +820,7 @@ mod tests {
             },
             &mut rng,
         )
-            .expect("zero-predicate assembly must succeed");
+        .expect("zero-predicate assembly must succeed");
 
         assert!(
             packet.predicate_proofs.is_empty(),

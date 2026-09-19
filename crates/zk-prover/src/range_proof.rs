@@ -194,8 +194,10 @@ pub fn prove_range<R: RngCore + CryptoRng>(
     let t2_scalar = inner_product(&l1, &r1);
     let tau1 = Fr::rand(rng);
     let tau2 = Fr::rand(rng);
-    let t1 = G1Projective::from(input.params.g) * t1_scalar + G1Projective::from(input.params.h) * tau1;
-    let t2 = G1Projective::from(input.params.g) * t2_scalar + G1Projective::from(input.params.h) * tau2;
+    let t1 =
+        G1Projective::from(input.params.g) * t1_scalar + G1Projective::from(input.params.h) * tau1;
+    let t2 =
+        G1Projective::from(input.params.g) * t2_scalar + G1Projective::from(input.params.h) * tau2;
     let t1_affine = t1.into_affine();
     let t2_affine = t2.into_affine();
     let x = challenge_scalars(
@@ -281,7 +283,12 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
             "invalid aggregated range inputs".into(),
         ));
     }
-    for ((value, lower), commitment) in input.values.iter().zip(input.lower_bounds).zip(input.commitments) {
+    for ((value, lower), commitment) in input
+        .values
+        .iter()
+        .zip(input.lower_bounds)
+        .zip(input.commitments)
+    {
         if value < lower || value - lower >= (1u64 << input.n_bits) {
             return Err(ZkError::CryptoError("value does not fit the range".into()));
         }
@@ -362,16 +369,18 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
     let t2_scalar = inner_product(&l1, &r1);
     let tau1 = Fr::rand(rng);
     let tau2 = Fr::rand(rng);
-    let t1 = (G1Projective::from(input.params.g) * t1_scalar + G1Projective::from(input.params.h) * tau1)
+    let t1 = (G1Projective::from(input.params.g) * t1_scalar
+        + G1Projective::from(input.params.h) * tau1)
         .into_affine();
-    let t2 = (G1Projective::from(input.params.g) * t2_scalar + G1Projective::from(input.params.h) * tau2)
+    let t2 = (G1Projective::from(input.params.g) * t2_scalar
+        + G1Projective::from(input.params.h) * tau2)
         .into_affine();
     let x = challenge_scalars(b"bp-x", input.nonce, &[a_affine, s_affine, t1, t2], &[y, z])?;
     let x_sq = x * x;
     let mut tau_x = tau2 * x_sq + tau1 * x;
     for (block, commitment) in input.commitments.iter().enumerate().take(block_count) {
-        tau_x +=
-            z_pows[block] * blinding_for_commitment(input.blindings, input.commitments, commitment)?;
+        tau_x += z_pows[block]
+            * blinding_for_commitment(input.blindings, input.commitments, commitment)?;
     }
     let mu = alpha + rho * x;
     let t_hat = t0 + t1_scalar * x + t2_scalar * x_sq;
@@ -390,19 +399,18 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
             "aggregated inner-product mismatch".into(),
         ));
     }
-    let (l_points, r_points, a_final, b_final) =
-        ipa_prove(IpaProveInput {
-            a: l,
-            b: r,
-            g: g_vec,
-            h: ipa_h_vec,
-            u,
-            nonce: input.nonce,
-            a_commit: a_affine,
-            s_commit: s_affine,
-            t1,
-            t2,
-        })?;
+    let (l_points, r_points, a_final, b_final) = ipa_prove(IpaProveInput {
+        a: l,
+        b: r,
+        g: g_vec,
+        h: ipa_h_vec,
+        u,
+        nonce: input.nonce,
+        a_commit: a_affine,
+        s_commit: s_affine,
+        t1,
+        t2,
+    })?;
     Ok(AggregatedRangeProof {
         commitments: input.commitments.iter().map(|c| *c.inner()).collect(),
         a: a_affine,
@@ -688,9 +696,7 @@ pub struct IpaProveInput<'a> {
     pub t2: G1Affine,
 }
 
-fn ipa_prove(
-    input: IpaProveInput<'_>,
-) -> Result<(Vec<G1Affine>, Vec<G1Affine>, Fr, Fr), ZkError> {
+fn ipa_prove(input: IpaProveInput<'_>) -> Result<(Vec<G1Affine>, Vec<G1Affine>, Fr, Fr), ZkError> {
     let mut a = input.a;
     let mut b = input.b;
     let mut g = input.g;

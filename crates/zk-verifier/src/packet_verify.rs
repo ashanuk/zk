@@ -318,7 +318,7 @@ mod tests {
             },
             &mut rng,
         )
-                .expect("packet assembly must succeed");
+        .expect("packet assembly must succeed");
 
         let results = verify_assembled_packet(&pk, &packet, &params)
             .expect("packet verification must succeed");
@@ -350,7 +350,7 @@ mod tests {
             },
             &mut rng,
         )
-                .expect("assembly");
+        .expect("assembly");
 
         // Tamper with the nonce in the packet — simulates replay with wrong nonce.
         let mut tampered = packet.clone();
@@ -388,7 +388,7 @@ mod tests {
             },
             &mut rng,
         )
-                .expect("assembly");
+        .expect("assembly");
 
         // Override the expiry in the packet (simulates a packet received late).
         packet.expires_at = Utc::now() - Duration::seconds(1);
@@ -460,7 +460,7 @@ mod tests {
             },
             &mut rng,
         )
-                .unwrap();
+        .unwrap();
         let results = verify_assembled_packet(&pk, &packet, &params).unwrap();
 
         assert_eq!(results.len(), 2);
@@ -516,7 +516,7 @@ mod tests {
             },
             &mut rng,
         )
-                .unwrap();
+        .unwrap();
 
         // Attacker mutates the requested threshold in the packet to claim they are older
         packet.predicate_proofs[0].predicate.threshold = 21;
@@ -550,7 +550,7 @@ mod tests {
             },
             &mut rng,
         )
-                .unwrap();
+        .unwrap();
 
         // Mutate the linking proof to point to a different attribute index
         packet.predicate_proofs[0]
