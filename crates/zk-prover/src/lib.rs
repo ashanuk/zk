@@ -18,9 +18,10 @@ pub mod range_proof;
 pub use bbs_proof::{generate_bbs_proof, BbsProof};
 pub use device::{DeviceProof, DeviceSecretKey};
 pub use link::{generate_linking_proof, verify_linking_proof, LinkingProof};
-pub use packet::{assemble_proof_packet, assemble_proof_packet_with_device, AssembledPacket, PredicateProofBundle};
-pub use range_proof::{
-	prove_aggregated_range, verify_aggregated_range, AggregatedRangeProof, prove_range,
-	verify_range_proof, BitCommitmentProof, RangeProof,
+pub use packet::{
+    assemble_proof_packet, assemble_proof_packet_with_device, AssembledPacket, PredicateProofBundle,
 };
-
+pub use range_proof::{
+    prove_aggregated_range, prove_range, verify_aggregated_range, verify_range_proof,
+    AggregatedRangeProof, BitCommitmentProof, RangeProof,
+};

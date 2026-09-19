@@ -197,8 +197,7 @@ pub fn issue<R: RngCore + CryptoRng>(
     // zeroizes them.
     // -----------------------------------------------------------------------
     let now = Utc::now();
-    let expires_at = now
-        + chrono::Duration::days(365 * validity_years as i64);
+    let expires_at = now + chrono::Duration::days(365 * validity_years as i64);
 
     Ok(Credential {
         id: holder_id.to_string(),
@@ -215,6 +214,7 @@ pub fn issue<R: RngCore + CryptoRng>(
 /// The holder supplies only the public point at enrolment; the corresponding
 /// private scalar remains on the holder device. The key is appended to the
 /// signed attribute vector so its position is stable for existing attributes.
+#[allow(clippy::too_many_arguments)]
 pub fn issue_with_device_key<R: RngCore + CryptoRng>(
     sk: &CredentialSecretKey,
     pk: &CredentialPublicKey,
@@ -228,7 +228,9 @@ pub fn issue_with_device_key<R: RngCore + CryptoRng>(
     let mut device_bytes = Vec::new();
     device_public_key
         .serialize_compressed(&mut device_bytes)
-        .map_err(|e| ZkError::CryptoError(format!("device public key serialization failed: {e}")))?;
+        .map_err(|e| {
+            ZkError::CryptoError(format!("device public key serialization failed: {e}"))
+        })?;
     attributes.push(Attribute::DevicePublicKey(device_bytes));
     issue(sk, pk, schema, attributes, holder_id, validity_years, rng)
 }
@@ -392,9 +394,18 @@ mod tests {
     fn test_schema_and_attrs() -> (CredentialSchema, Vec<Attribute>) {
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
             ],
         };
         let attrs = vec![
@@ -411,8 +422,7 @@ mod tests {
         let (schema, attrs) = test_schema_and_attrs();
         let attribute_count = attrs.len();
 
-        let (sk, pk) = credential_keygen(attribute_count, &mut rng)
-            .expect("keygen must succeed");
+        let (sk, pk) = credential_keygen(attribute_count, &mut rng).expect("keygen must succeed");
 
         let credential = issue(&sk, &pk, &schema, attrs, "TEST-NIC-001", 5, &mut rng)
             .expect("issuance must succeed");
@@ -449,7 +459,13 @@ mod tests {
 
         let result = issue(&sk, &pk, &schema, attrs, "TEST-001", 5, &mut rng);
         assert!(
-            matches!(result, Err(ZkError::SchemaMismatch { expected: 5, got: 3 })),
+            matches!(
+                result,
+                Err(ZkError::SchemaMismatch {
+                    expected: 5,
+                    got: 3
+                })
+            ),
             "must reject attribute count mismatch"
         );
     }
@@ -478,26 +494,32 @@ mod tests {
     fn kat_issuance_signature_matches_expected() {
         use rand::rngs::StdRng;
         use rand::SeedableRng;
-        
+
         let mut rng = StdRng::seed_from_u64(42);
         let (schema, attrs) = test_schema_and_attrs();
-        
+
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen must succeed");
-        
-        let credential = issue(&sk, &pk, &schema, attrs, "KAT-ID", 5, &mut rng)
-            .expect("issuance must succeed");
-            
-        // Because the RNG is seeded and deterministic, the resulting signature 
+
+        let credential =
+            issue(&sk, &pk, &schema, attrs, "KAT-ID", 5, &mut rng).expect("issuance must succeed");
+
+        // Because the RNG is seeded and deterministic, the resulting signature
         // should be exactly the same every time this runs.
         let expected_signature_len = 112; // A (48) + e (32) + s (32)
         assert_eq!(credential.bbs_signature_bytes.len(), expected_signature_len);
-        
+
         // This is a known answer test: we just ensure it doesn't change unexpectedly.
         // If the BLS12-381 serialization logic changes in arkworks, this will fail.
         let expected_first_byte = 151;
         let expected_last_byte = 7;
-        assert_eq!(credential.bbs_signature_bytes[0], expected_first_byte, "KAT failure: first byte mismatch");
-        assert_eq!(credential.bbs_signature_bytes[111], expected_last_byte, "KAT failure: last byte mismatch");
+        assert_eq!(
+            credential.bbs_signature_bytes[0], expected_first_byte,
+            "KAT failure: first byte mismatch"
+        );
+        assert_eq!(
+            credential.bbs_signature_bytes[111], expected_last_byte,
+            "KAT failure: last byte mismatch"
+        );
     }
 
     #[test]
@@ -505,19 +527,25 @@ mod tests {
         let mut rng = thread_rng();
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "is_revoked".into(), range_provable: false },
-                AttributeFieldMeta { name: "last_checked".into(), range_provable: true },
+                AttributeFieldMeta {
+                    name: "is_revoked".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "last_checked".into(),
+                    range_provable: true,
+                },
             ],
         };
         let attrs = vec![
             Attribute::Boolean(false),
             Attribute::Integer(1694300000), // timestamp
         ];
-        
+
         let (sk, pk) = credential_keygen(2, &mut rng).expect("keygen must succeed");
         let status_object = issue(&sk, &pk, &schema, attrs, "STATUS-001", 1, &mut rng)
             .expect("issuance of dynamic status object must succeed");
-            
+
         assert_eq!(status_object.attributes.len(), 2);
     }
 
@@ -533,13 +561,19 @@ mod tests {
     fn issuance_with_empty_string_attribute_succeeds() {
         let mut rng = thread_rng();
         let schema = CredentialSchema {
-            fields: vec![AttributeFieldMeta { name: "empty_text".into(), range_provable: false }],
+            fields: vec![AttributeFieldMeta {
+                name: "empty_text".into(),
+                range_provable: false,
+            }],
         };
         let attrs = vec![Attribute::Text("".into())];
-        
+
         let (sk, pk) = credential_keygen(1, &mut rng).expect("keygen must succeed");
         let cred = issue(&sk, &pk, &schema, attrs, "EMPTY-001", 5, &mut rng);
-        assert!(cred.is_ok(), "empty strings must encode securely without panicking");
+        assert!(
+            cred.is_ok(),
+            "empty strings must encode securely without panicking"
+        );
     }
 
     // --- Property Based Tests ---
@@ -574,12 +608,12 @@ mod tests {
                     range_provable: matches!(attr, Attribute::Integer(_) | Attribute::Date(_)),
                 });
             }
-            
+
             let schema = CredentialSchema { fields };
             let (sk, pk) = credential_keygen(attrs.len(), &mut rng).unwrap();
-            
+
             let result = issue(&sk, &pk, &schema, attrs, "PROP-001", 5, &mut rng);
-            
+
             // We just assert it doesn't panic. Depending on the generated Date strings,
             // it might return an error (if the date parsing fails), or succeed.
             if let Ok(cred) = result {

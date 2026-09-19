@@ -172,7 +172,6 @@ impl ParsedSignature {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BbsProof {
     // --- Randomised signature elements (public inputs to the Verifier) ---
-
     /// A' = A · r1  — the randomised signature point.
     /// Reveals nothing about A (r1 is secret and random).
     #[serde(with = "g1_serde")]
@@ -189,7 +188,6 @@ pub struct BbsProof {
     pub d: G1Affine,
 
     // --- Schnorr commitments (needed to verify the Fiat-Shamir challenge) ---
-
     /// C1 = ẽ · A'  — commits to the witness for `e`.
     #[serde(with = "g1_serde")]
     pub c1: G1Affine,
@@ -199,14 +197,12 @@ pub struct BbsProof {
     pub c2: G1Affine,
 
     // --- Fiat-Shamir challenge ---
-
     /// c = SHA-256(A' ‖ Abar ‖ D ‖ C1 ‖ C2 ‖ nonce) mod q
     /// Binds the proof to this exact session nonce (FR-3).
     #[serde(with = "fr_serde")]
     pub challenge: Fr,
 
     // --- Schnorr responses ---
-
     /// ê = ẽ + c·e
     #[serde(with = "fr_serde")]
     pub e_hat: Fr,
@@ -402,9 +398,8 @@ fn generate_bbs_proof_internal<R: RngCore + CryptoRng>(
     // big-endian integer and reduce mod q. The bias from this reduction is
     // at most 2^256 / q ≈ 2 in 2^255, negligible.
     // -----------------------------------------------------------------------
-    let challenge = compute_fiat_shamir_challenge(
-        &a_prime, &a_bar, &d, &c1, &c2, nonce, device_commitment,
-    )?;
+    let challenge =
+        compute_fiat_shamir_challenge(&a_prime, &a_bar, &d, &c1, &c2, nonce, device_commitment)?;
 
     // -----------------------------------------------------------------------
     // Step 8 — Compute Schnorr responses.
@@ -522,7 +517,9 @@ fn compute_fiat_shamir_challenge(
         let mut buf = Vec::new();
         device_commitment
             .serialize_compressed(&mut buf)
-            .map_err(|e| ZkError::CryptoError(format!("device commitment serialization for hash: {e}")))?;
+            .map_err(|e| {
+                ZkError::CryptoError(format!("device commitment serialization for hash: {e}"))
+            })?;
         hasher.update(&buf);
     }
 
@@ -545,14 +542,14 @@ mod g1_serde {
 
     pub fn serialize<S: Serializer>(p: &G1Affine, s: S) -> Result<S::Ok, S::Error> {
         let mut buf = Vec::new();
-        p.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+        p.serialize_compressed(&mut buf)
+            .map_err(serde::ser::Error::custom)?;
         s.serialize_bytes(&buf)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<G1Affine, D::Error> {
         let bytes = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
-        G1Affine::deserialize_compressed(bytes.as_slice())
-            .map_err(serde::de::Error::custom)
+        G1Affine::deserialize_compressed(bytes.as_slice()).map_err(serde::de::Error::custom)
     }
 }
 
@@ -563,14 +560,14 @@ mod fr_serde {
 
     pub fn serialize<S: Serializer>(f: &Fr, s: S) -> Result<S::Ok, S::Error> {
         let mut buf = Vec::new();
-        f.serialize_compressed(&mut buf).map_err(serde::ser::Error::custom)?;
+        f.serialize_compressed(&mut buf)
+            .map_err(serde::ser::Error::custom)?;
         s.serialize_bytes(&buf)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Fr, D::Error> {
         let bytes = serde_bytes::ByteBuf::deserialize(d)?.into_vec();
-        Fr::deserialize_compressed(bytes.as_slice())
-            .map_err(serde::de::Error::custom)
+        Fr::deserialize_compressed(bytes.as_slice()).map_err(serde::de::Error::custom)
     }
 }
 
@@ -594,10 +591,7 @@ mod fr_vec_serde {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Fr>, D::Error> {
         let raw: Vec<serde_bytes::ByteBuf> = Deserialize::deserialize(d)?;
         raw.iter()
-            .map(|b| {
-            Fr::deserialize_compressed(b.as_ref())
-                    .map_err(serde::de::Error::custom)
-            })
+            .map(|b| Fr::deserialize_compressed(b.as_ref()).map_err(serde::de::Error::custom))
             .collect()
     }
 }
@@ -610,7 +604,7 @@ mod fr_vec_serde {
 mod tests {
     use super::*;
     use rand::thread_rng;
-    use zk_authority::{issue, credential_keygen};
+    use zk_authority::{credential_keygen, issue};
     use zk_core::{Attribute, AttributeFieldMeta, CredentialSchema};
 
     fn setup() -> (CredentialPublicKey, Credential) {
@@ -622,14 +616,23 @@ mod tests {
         ];
         let schema = CredentialSchema {
             fields: vec![
-                AttributeFieldMeta { name: "dob".into(), range_provable: true },
-                AttributeFieldMeta { name: "nic".into(), range_provable: false },
-                AttributeFieldMeta { name: "name".into(), range_provable: false },
+                AttributeFieldMeta {
+                    name: "dob".into(),
+                    range_provable: true,
+                },
+                AttributeFieldMeta {
+                    name: "nic".into(),
+                    range_provable: false,
+                },
+                AttributeFieldMeta {
+                    name: "name".into(),
+                    range_provable: false,
+                },
             ],
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen failed");
-        let cred = issue(&sk, &pk, &schema, attrs, "TEST-001", 5, &mut rng)
-            .expect("issuance failed");
+        let cred =
+            issue(&sk, &pk, &schema, attrs, "TEST-001", 5, &mut rng).expect("issuance failed");
         (pk, cred)
     }
 
@@ -722,6 +725,6 @@ mod tests {
         let result = generate_bbs_proof(&pk, &cred, &nonce, &mut rng);
         // It might fail gracefully (e.g., bounds checking) or succeed trivially,
         // but it MUST NOT panic.
-        let _ = result; 
+        let _ = result;
     }
 }

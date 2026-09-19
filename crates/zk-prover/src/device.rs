@@ -19,7 +19,9 @@ pub struct DeviceSecretKey {
 
 impl DeviceSecretKey {
     pub fn generate<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
-        Self { scalar: Fr::rand(rng) }
+        Self {
+            scalar: Fr::rand(rng),
+        }
     }
 
     pub fn public_key(&self) -> G1Affine {
@@ -53,7 +55,8 @@ mod g1_serde {
 
     pub fn serialize<S: Serializer>(p: &G1Affine, s: S) -> Result<S::Ok, S::Error> {
         let mut bytes = Vec::new();
-        p.serialize_compressed(&mut bytes).map_err(serde::ser::Error::custom)?;
+        p.serialize_compressed(&mut bytes)
+            .map_err(serde::ser::Error::custom)?;
         s.serialize_bytes(&bytes)
     }
 
@@ -68,7 +71,8 @@ mod fr_serde {
 
     pub fn serialize<S: Serializer>(f: &Fr, s: S) -> Result<S::Ok, S::Error> {
         let mut bytes = Vec::new();
-        f.serialize_compressed(&mut bytes).map_err(serde::ser::Error::custom)?;
+        f.serialize_compressed(&mut bytes)
+            .map_err(serde::ser::Error::custom)?;
         s.serialize_bytes(&bytes)
     }
 

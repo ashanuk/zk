@@ -104,6 +104,7 @@ pub struct AggregatedRangeProof {
     pub lower_bounds: Vec<u64>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn prove_range<R: RngCore + CryptoRng>(
     params: &CommitmentParams,
     value: u64,
@@ -115,7 +116,9 @@ pub fn prove_range<R: RngCore + CryptoRng>(
     rng: &mut R,
 ) -> Result<RangeProof, ZkError> {
     if n_bits == 0 || n_bits > MAX_BITS {
-        return Err(ZkError::CryptoError(format!("invalid range width: {n_bits}")));
+        return Err(ZkError::CryptoError(format!(
+            "invalid range width: {n_bits}"
+        )));
     }
     if value < lower_bound {
         // Return an opaque error: leaking "range predicate is false" would
@@ -135,21 +138,14 @@ pub fn prove_range<R: RngCore + CryptoRng>(
     let a_l = (0..n)
         .map(|i| Fr::from((shifted >> i) & 1))
         .collect::<Vec<_>>();
-    let a_r = a_l
-        .iter()
-        .map(|v| *v - Fr::from(1u64))
-        .collect::<Vec<_>>();
+    let a_r = a_l.iter().map(|v| *v - Fr::from(1u64)).collect::<Vec<_>>();
     let s_l = (0..n).map(|_| Fr::rand(rng)).collect::<Vec<_>>();
     let s_r = (0..n).map(|_| Fr::rand(rng)).collect::<Vec<_>>();
     let alpha = Fr::rand(rng);
     let rho = Fr::rand(rng);
 
-    let a = msm(&g_vec, &a_l)?
-        + msm(&h_vec, &a_r)?
-        + G1Projective::from(params.h) * alpha;
-    let s = msm(&g_vec, &s_l)?
-        + msm(&h_vec, &s_r)?
-        + G1Projective::from(params.h) * rho;
+    let a = msm(&g_vec, &a_l)? + msm(&h_vec, &a_r)? + G1Projective::from(params.h) * alpha;
+    let s = msm(&g_vec, &s_l)? + msm(&h_vec, &s_r)? + G1Projective::from(params.h) * rho;
     let a_affine = a.into_affine();
     let s_affine = s.into_affine();
     let y = challenge_scalars(b"bp-y", nonce, &[a_affine, s_affine], &[])?;
@@ -193,10 +189,8 @@ pub fn prove_range<R: RngCore + CryptoRng>(
     let t2_scalar = inner_product(&l1, &r1);
     let tau1 = Fr::rand(rng);
     let tau2 = Fr::rand(rng);
-    let t1 = G1Projective::from(params.g) * t1_scalar
-        + G1Projective::from(params.h) * tau1;
-    let t2 = G1Projective::from(params.g) * t2_scalar
-        + G1Projective::from(params.h) * tau2;
+    let t1 = G1Projective::from(params.g) * t1_scalar + G1Projective::from(params.h) * tau1;
+    let t2 = G1Projective::from(params.g) * t2_scalar + G1Projective::from(params.h) * tau2;
     let t1_affine = t1.into_affine();
     let t2_affine = t2.into_affine();
     let x = challenge_scalars(
@@ -225,16 +219,7 @@ pub fn prove_range<R: RngCore + CryptoRng>(
         .map(|(r0_i, r1_i)| *r0_i + x * *r1_i)
         .collect();
     let (l_points, r_points, a_final, b_final) = ipa_prove(
-        l,
-        r,
-        g_vec,
-        ipa_h_vec,
-        u,
-        nonce,
-        a_affine,
-        s_affine,
-        t1_affine,
-        t2_affine,
+        l, r, g_vec, ipa_h_vec, u, nonce, a_affine, s_affine, t1_affine, t2_affine,
     )?;
 
     Ok(RangeProof {
@@ -256,6 +241,7 @@ pub fn prove_range<R: RngCore + CryptoRng>(
 }
 
 /// Prove several equal-width ranges with one shared logarithmic IPA.
+#[allow(clippy::too_many_arguments)]
 pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
     params: &CommitmentParams,
     values: &[u64],
@@ -273,14 +259,17 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
         || n_bits == 0
         || n_bits > MAX_BITS
     {
-        return Err(ZkError::CryptoError("invalid aggregated range inputs".into()));
+        return Err(ZkError::CryptoError(
+            "invalid aggregated range inputs".into(),
+        ));
     }
     for ((value, lower), commitment) in values.iter().zip(lower_bounds).zip(commitments) {
         if value < lower || value - lower >= (1u64 << n_bits) {
             return Err(ZkError::CryptoError("value does not fit the range".into()));
         }
         let expected = G1Projective::from(params.g) * Fr::from(*value)
-            + G1Projective::from(params.h) * blinding_for_commitment(blindings, commitments, commitment)?;
+            + G1Projective::from(params.h)
+                * blinding_for_commitment(blindings, commitments, commitment)?;
         if expected.into_affine() != *commitment.inner() {
             return Err(ZkError::CryptoError("commitment mismatch".into()));
         }
@@ -312,39 +301,95 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
     let a_affine = a.into_affine();
     let s_affine = s.into_affine();
     let y = challenge_scalars(b"bp-y", nonce, &[a_affine, s_affine], &[])?;
-    let y_inverse = y.inverse().ok_or_else(|| ZkError::CryptoError("invalid challenge".into()))?;
+    let y_inverse = y
+        .inverse()
+        .ok_or_else(|| ZkError::CryptoError("invalid challenge".into()))?;
     let z = challenge_scalars(b"bp-z", nonce, &[a_affine, s_affine], &[y])?;
     let y_pows = powers(y, n);
-    let ipa_h_vec = h_vec.iter().zip(powers(y_inverse, n)).map(|(h, y_i)| (G1Projective::from(*h) * y_i).into_affine()).collect::<Vec<_>>();
+    let ipa_h_vec = h_vec
+        .iter()
+        .zip(powers(y_inverse, n))
+        .map(|(h, y_i)| (G1Projective::from(*h) * y_i).into_affine())
+        .collect::<Vec<_>>();
     let mut z_pows = Vec::with_capacity(block_count);
-    for block in 0..block_count { z_pows.push(z.pow([block as u64 + 2])); }
-    let l0 = a_l.iter().zip(one.iter()).map(|(a, one)| *a - z * one).collect::<Vec<_>>();
+    for block in 0..block_count {
+        z_pows.push(z.pow([block as u64 + 2]));
+    }
+    let l0 = a_l
+        .iter()
+        .zip(one.iter())
+        .map(|(a, one)| *a - z * one)
+        .collect::<Vec<_>>();
     let l1 = s_l.clone();
-    let r0 = y_pows.iter().zip(a_r.iter().zip(two.iter())).enumerate().map(|(i, (y_i, (a_i, two_i)))| {
-        let block_z = (i < block_count * n_bits).then(|| z_pows[i / n_bits]).unwrap_or_else(Fr::zero);
-        *y_i * (*a_i + z) + block_z * *two_i
-    }).collect::<Vec<_>>();
-    let r1 = y_pows.iter().zip(s_r.iter()).map(|(y_i, s_i)| *y_i * *s_i).collect::<Vec<_>>();
+    let r0 = y_pows
+        .iter()
+        .zip(a_r.iter().zip(two.iter()))
+        .enumerate()
+        .map(|(i, (y_i, (a_i, two_i)))| {
+            let block_z = if i < block_count * n_bits {
+                z_pows[i / n_bits]
+            } else {
+                Fr::zero()
+            };
+            *y_i * (*a_i + z) + block_z * *two_i
+        })
+        .collect::<Vec<_>>();
+    let r1 = y_pows
+        .iter()
+        .zip(s_r.iter())
+        .map(|(y_i, s_i)| *y_i * *s_i)
+        .collect::<Vec<_>>();
     let t0 = inner_product(&l0, &r0);
     let t1_scalar = inner_product(&l0, &r1) + inner_product(&l1, &r0);
     let t2_scalar = inner_product(&l1, &r1);
     let tau1 = Fr::rand(rng);
     let tau2 = Fr::rand(rng);
-    let t1 = (G1Projective::from(params.g) * t1_scalar + G1Projective::from(params.h) * tau1).into_affine();
-    let t2 = (G1Projective::from(params.g) * t2_scalar + G1Projective::from(params.h) * tau2).into_affine();
+    let t1 = (G1Projective::from(params.g) * t1_scalar + G1Projective::from(params.h) * tau1)
+        .into_affine();
+    let t2 = (G1Projective::from(params.g) * t2_scalar + G1Projective::from(params.h) * tau2)
+        .into_affine();
     let x = challenge_scalars(b"bp-x", nonce, &[a_affine, s_affine, t1, t2], &[y, z])?;
     let x_sq = x * x;
     let mut tau_x = tau2 * x_sq + tau1 * x;
-    for block in 0..block_count { tau_x += z_pows[block] * blinding_for_commitment(blindings, commitments, &commitments[block])?; }
+    for block in 0..block_count {
+        tau_x +=
+            z_pows[block] * blinding_for_commitment(blindings, commitments, &commitments[block])?;
+    }
     let mu = alpha + rho * x;
     let t_hat = t0 + t1_scalar * x + t2_scalar * x_sq;
-    let l: Vec<Fr> = l0.iter().zip(l1.iter()).map(|(left, right)| *left + x * *right).collect();
-    let r: Vec<Fr> = r0.iter().zip(r1.iter()).map(|(left, right)| *left + x * *right).collect();
+    let l: Vec<Fr> = l0
+        .iter()
+        .zip(l1.iter())
+        .map(|(left, right)| *left + x * *right)
+        .collect();
+    let r: Vec<Fr> = r0
+        .iter()
+        .zip(r1.iter())
+        .map(|(left, right)| *left + x * *right)
+        .collect();
     if t_hat != inner_product(&l, &r) {
-        return Err(ZkError::CryptoError("aggregated inner-product mismatch".into()));
+        return Err(ZkError::CryptoError(
+            "aggregated inner-product mismatch".into(),
+        ));
     }
-    let (l_points, r_points, a_final, b_final) = ipa_prove(l, r, g_vec, ipa_h_vec, u, nonce, a_affine, s_affine, t1, t2)?;
-    Ok(AggregatedRangeProof { commitments: commitments.iter().map(|c| *c.inner()).collect(), a: a_affine, s: s_affine, t1, t2, tau_x, mu, t_hat, l_points, r_points, a_final, b_final, n_bits, lower_bounds: lower_bounds.to_vec() })
+    let (l_points, r_points, a_final, b_final) =
+        ipa_prove(l, r, g_vec, ipa_h_vec, u, nonce, a_affine, s_affine, t1, t2)?;
+    Ok(AggregatedRangeProof {
+        commitments: commitments.iter().map(|c| *c.inner()).collect(),
+        a: a_affine,
+        s: s_affine,
+        t1,
+        t2,
+        tau_x,
+        mu,
+        t_hat,
+        l_points,
+        r_points,
+        a_final,
+        b_final,
+        n_bits,
+        lower_bounds: lower_bounds.to_vec(),
+    })
 }
 
 fn blinding_for_commitment(
@@ -384,10 +429,7 @@ pub fn verify_range_proof(
     let z = challenge_scalars(b"bp-z", nonce, &[proof.a, proof.s], &[y])
         .map_err(|_| ZkError::VerificationFailed)?;
     let y_pows = powers(y, n);
-    let y_inv_pows = powers(
-        y.inverse().ok_or(ZkError::VerificationFailed)?,
-        n,
-    );
+    let y_inv_pows = powers(y.inverse().ok_or(ZkError::VerificationFailed)?, n);
     let ipa_h_vec = h_vec
         .iter()
         .zip(y_inv_pows.iter())
@@ -406,23 +448,20 @@ pub fn verify_range_proof(
     let x_sq = x * x;
     let z_sq = z * z;
 
-    let delta = (z - z_sq) * inner_product(&one, &y_pows)
-        - z_sq * z * inner_product(&one, &two);
+    let delta = (z - z_sq) * inner_product(&one, &y_pows) - z_sq * z * inner_product(&one, &two);
     let shifted = G1Projective::from(proof.commitment)
         - G1Projective::from(params.g) * Fr::from(proof.lower_bound);
     let rhs = shifted * z_sq
         + G1Projective::from(params.g) * delta
         + G1Projective::from(proof.t1) * x
         + G1Projective::from(proof.t2) * x_sq;
-    let lhs = G1Projective::from(params.g) * proof.t_hat
-        + G1Projective::from(params.h) * proof.tau_x;
+    let lhs =
+        G1Projective::from(params.g) * proof.t_hat + G1Projective::from(params.h) * proof.tau_x;
     if lhs != rhs {
         return Err(ZkError::VerificationFailed);
     }
 
-    let p = G1Projective::from(proof.a)
-        + G1Projective::from(proof.s) * x
-        - msm(&g_vec, &one)? * z
+    let p = G1Projective::from(proof.a) + G1Projective::from(proof.s) * x - msm(&g_vec, &one)? * z
         + msm(
             &ipa_h_vec,
             &y_pows
@@ -456,8 +495,7 @@ pub fn verify_range_proof(
             .iter()
             .zip(g_right.iter())
             .map(|(left, right)| {
-                (G1Projective::from(*left) * inverse
-                    + G1Projective::from(*right) * challenge)
+                (G1Projective::from(*left) * inverse + G1Projective::from(*right) * challenge)
                     .into_affine()
             })
             .collect();
@@ -465,8 +503,7 @@ pub fn verify_range_proof(
             .iter()
             .zip(h_right.iter())
             .map(|(left, right)| {
-                (G1Projective::from(*left) * challenge
-                    + G1Projective::from(*right) * inverse)
+                (G1Projective::from(*left) * challenge + G1Projective::from(*right) * inverse)
                     .into_affine()
             })
             .collect();
@@ -495,19 +532,38 @@ pub fn verify_aggregated_range(
     }
     let block_count = proof.commitments.len();
     let vector_len = block_count * proof.n_bits;
-    let (g_vec, h_vec, u) = generators(vector_len.next_power_of_two()).map_err(|_| ZkError::VerificationFailed)?;
+    let (g_vec, h_vec, u) =
+        generators(vector_len.next_power_of_two()).map_err(|_| ZkError::VerificationFailed)?;
     let n = g_vec.len();
     let one = vec![Fr::from(1u64); n];
     let mut two = vec![Fr::zero(); n];
-    for block in 0..block_count { for i in 0..proof.n_bits { two[block * proof.n_bits + i] = Fr::from(1u64 << i); } }
-    let y = challenge_scalars(b"bp-y", nonce, &[proof.a, proof.s], &[]).map_err(|_| ZkError::VerificationFailed)?;
+    for block in 0..block_count {
+        for i in 0..proof.n_bits {
+            two[block * proof.n_bits + i] = Fr::from(1u64 << i);
+        }
+    }
+    let y = challenge_scalars(b"bp-y", nonce, &[proof.a, proof.s], &[])
+        .map_err(|_| ZkError::VerificationFailed)?;
     let y_inverse = y.inverse().ok_or(ZkError::VerificationFailed)?;
-    let z = challenge_scalars(b"bp-z", nonce, &[proof.a, proof.s], &[y]).map_err(|_| ZkError::VerificationFailed)?;
+    let z = challenge_scalars(b"bp-z", nonce, &[proof.a, proof.s], &[y])
+        .map_err(|_| ZkError::VerificationFailed)?;
     let y_pows = powers(y, n);
-    let ipa_h_vec = h_vec.iter().zip(powers(y_inverse, n)).map(|(h, y_i)| (G1Projective::from(*h) * y_i).into_affine()).collect::<Vec<_>>();
+    let ipa_h_vec = h_vec
+        .iter()
+        .zip(powers(y_inverse, n))
+        .map(|(h, y_i)| (G1Projective::from(*h) * y_i).into_affine())
+        .collect::<Vec<_>>();
     let mut z_pows = Vec::with_capacity(block_count);
-    for block in 0..block_count { z_pows.push(z.pow([block as u64 + 2])); }
-    let x = challenge_scalars(b"bp-x", nonce, &[proof.a, proof.s, proof.t1, proof.t2], &[y, z]).map_err(|_| ZkError::VerificationFailed)?;
+    for block in 0..block_count {
+        z_pows.push(z.pow([block as u64 + 2]));
+    }
+    let x = challenge_scalars(
+        b"bp-x",
+        nonce,
+        &[proof.a, proof.s, proof.t1, proof.t2],
+        &[y, z],
+    )
+    .map_err(|_| ZkError::VerificationFailed)?;
     let x_sq = x * x;
     let mut delta = (z - z * z) * inner_product(&one, &y_pows);
     for (block, _) in z_pows.iter().enumerate() {
@@ -517,25 +573,31 @@ pub fn verify_aggregated_range(
     let mut rhs = G1Projective::from(params.g) * delta
         + G1Projective::from(proof.t1) * x
         + G1Projective::from(proof.t2) * x_sq;
-    for (commitment, (lower, z_power)) in proof.commitments.iter().zip(proof.lower_bounds.iter().zip(z_pows.iter())) {
-        let shifted = G1Projective::from(*commitment) - G1Projective::from(params.g) * Fr::from(*lower);
+    for (commitment, (lower, z_power)) in proof
+        .commitments
+        .iter()
+        .zip(proof.lower_bounds.iter().zip(z_pows.iter()))
+    {
+        let shifted =
+            G1Projective::from(*commitment) - G1Projective::from(params.g) * Fr::from(*lower);
         rhs += shifted * *z_power;
     }
-    let lhs = G1Projective::from(params.g) * proof.t_hat + G1Projective::from(params.h) * proof.tau_x;
-    if lhs != rhs { return Err(ZkError::VerificationFailed); }
+    let lhs =
+        G1Projective::from(params.g) * proof.t_hat + G1Projective::from(params.h) * proof.tau_x;
+    if lhs != rhs {
+        return Err(ZkError::VerificationFailed);
+    }
 
     // The z*y^i component applies to every IPA slot, including padded slots.
     // Only the power-of-two term is limited to real predicate blocks.
     let mut h_scalars = y_pows.iter().map(|y_i| z * *y_i).collect::<Vec<_>>();
-    for block in 0..block_count {
+    for (block, z_power) in z_pows.iter().enumerate().take(block_count) {
         for i in 0..proof.n_bits {
             let index = block * proof.n_bits + i;
-            h_scalars[index] += z_pows[block] * two[index];
+            h_scalars[index] += *z_power * two[index];
         }
     }
-    let p = G1Projective::from(proof.a)
-        + G1Projective::from(proof.s) * x
-        - msm(&g_vec, &one)? * z
+    let p = G1Projective::from(proof.a) + G1Projective::from(proof.s) * x - msm(&g_vec, &one)? * z
         + msm(&ipa_h_vec, &h_scalars)?
         - G1Projective::from(params.h) * proof.mu
         + u * proof.t_hat;
@@ -543,20 +605,48 @@ pub fn verify_aggregated_range(
     let mut folded_h = ipa_h_vec;
     let mut folded_p = p;
     for (round, (l, r)) in proof.l_points.iter().zip(proof.r_points.iter()).enumerate() {
-        let challenge = ipa_challenge(nonce, round, &[proof.a, proof.s, proof.t1, proof.t2], *l, *r).map_err(|_| ZkError::VerificationFailed)?;
+        let challenge = ipa_challenge(
+            nonce,
+            round,
+            &[proof.a, proof.s, proof.t1, proof.t2],
+            *l,
+            *r,
+        )
+        .map_err(|_| ZkError::VerificationFailed)?;
         let inverse = challenge.inverse().ok_or(ZkError::VerificationFailed)?;
-        folded_p = G1Projective::from(*l) * (challenge * challenge) + folded_p + G1Projective::from(*r) * (inverse * inverse);
+        folded_p = G1Projective::from(*l) * (challenge * challenge)
+            + folded_p
+            + G1Projective::from(*r) * (inverse * inverse);
         let half = folded_g.len() / 2;
         let (g_left, g_right) = folded_g.split_at(half);
         let (h_left, h_right) = folded_h.split_at(half);
-        folded_g = g_left.iter().zip(g_right.iter()).map(|(left, right)| (G1Projective::from(*left) * inverse + G1Projective::from(*right) * challenge).into_affine()).collect();
-        folded_h = h_left.iter().zip(h_right.iter()).map(|(left, right)| (G1Projective::from(*left) * challenge + G1Projective::from(*right) * inverse).into_affine()).collect();
+        folded_g = g_left
+            .iter()
+            .zip(g_right.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * inverse + G1Projective::from(*right) * challenge)
+                    .into_affine()
+            })
+            .collect();
+        folded_h = h_left
+            .iter()
+            .zip(h_right.iter())
+            .map(|(left, right)| {
+                (G1Projective::from(*left) * challenge + G1Projective::from(*right) * inverse)
+                    .into_affine()
+            })
+            .collect();
     }
-    let expected = G1Projective::from(folded_g[0]) * proof.a_final + G1Projective::from(folded_h[0]) * proof.b_final + u * (proof.a_final * proof.b_final);
-    if folded_p != expected { return Err(ZkError::VerificationFailed); }
+    let expected = G1Projective::from(folded_g[0]) * proof.a_final
+        + G1Projective::from(folded_h[0]) * proof.b_final
+        + u * (proof.a_final * proof.b_final);
+    if folded_p != expected {
+        return Err(ZkError::VerificationFailed);
+    }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ipa_prove(
     mut a: Vec<Fr>,
     mut b: Vec<Fr>,
@@ -605,8 +695,7 @@ fn ipa_prove(
             .iter()
             .zip(g_r.iter())
             .map(|(left, right)| {
-                (G1Projective::from(*left) * inverse
-                    + G1Projective::from(*right) * challenge)
+                (G1Projective::from(*left) * inverse + G1Projective::from(*right) * challenge)
                     .into_affine()
             })
             .collect();
@@ -614,8 +703,7 @@ fn ipa_prove(
             .iter()
             .zip(h_r.iter())
             .map(|(left, right)| {
-                (G1Projective::from(*left) * challenge
-                    + G1Projective::from(*right) * inverse)
+                (G1Projective::from(*left) * challenge + G1Projective::from(*right) * inverse)
                     .into_affine()
             })
             .collect();
@@ -638,9 +726,7 @@ fn generators(n: usize) -> Result<(Vec<G1Affine>, Vec<G1Affine>, G1Projective), 
     Ok((g_vec, h_vec, G1Projective::from(u)))
 }
 
-fn derive_generators(
-    dst: &'static [u8],
-) -> Result<impl Fn(usize) -> G1Affine, ZkError> {
+fn derive_generators(dst: &'static [u8]) -> Result<impl Fn(usize) -> G1Affine, ZkError> {
     let hasher = MapToCurveBasedHasher::<
         G1Projective,
         ark_ff::field_hashers::DefaultFieldHasher<Sha256>,
@@ -772,9 +858,7 @@ mod g1_vec_serde {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<G1Affine>, D::Error> {
         let raw: Vec<serde_bytes::ByteBuf> = Deserialize::deserialize(d)?;
         raw.iter()
-            .map(|b| {
-            G1Affine::deserialize_compressed(b.as_ref()).map_err(serde::de::Error::custom)
-            })
+            .map(|b| G1Affine::deserialize_compressed(b.as_ref()).map_err(serde::de::Error::custom))
             .collect()
     }
 }
@@ -810,7 +894,8 @@ mod tests {
         let nonce = [7u8; 32];
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &Fr::from(42u64), &blinding);
-        let proof = prove_range(&params, 42, &blinding, &commitment, 0, 16, &nonce, &mut rng).unwrap();
+        let proof =
+            prove_range(&params, 42, &blinding, &commitment, 0, 16, &nonce, &mut rng).unwrap();
         assert_eq!(proof.l_points.len(), 4);
         assert!(verify_range_proof(&params, &proof, &nonce).is_ok());
     }
@@ -822,7 +907,8 @@ mod tests {
         let nonce = [7u8; 32];
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &Fr::from(42u64), &blinding);
-        let mut proof = prove_range(&params, 42, &blinding, &commitment, 0, 16, &nonce, &mut rng).unwrap();
+        let mut proof =
+            prove_range(&params, 42, &blinding, &commitment, 0, 16, &nonce, &mut rng).unwrap();
         assert!(verify_range_proof(&params, &proof, &[8u8; 32]).is_err());
         proof.l_points[0] = G1Affine::generator();
         assert!(verify_range_proof(&params, &proof, &nonce).is_err());

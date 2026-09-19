@@ -1,19 +1,17 @@
-use rand::thread_rng;
 use cbor4ii::serde::{from_slice, to_vec};
+use rand::thread_rng;
 
-use zk_core::{
-    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp, ZkError
-};
 use zk_authority::{
     issuance::{issue, issue_with_device_key},
     keys::credential_keygen,
 };
+use zk_core::{
+    Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
+    ZkError,
+};
 use zk_prover::packet::{assemble_proof_packet, assemble_proof_packet_with_device};
 use zk_prover::{AssembledPacket, DeviceSecretKey};
-use zk_verifier::{
-    nonce::NonceStore,
-    packet_verify::verify_assembled_packet,
-};
+use zk_verifier::{nonce::NonceStore, packet_verify::verify_assembled_packet};
 
 #[test]
 fn test_end_to_end_lifecycle() {
@@ -26,13 +24,23 @@ fn test_end_to_end_lifecycle() {
     // We define a schema with 3 attributes: Name, DOB, Income
     let schema = CredentialSchema {
         fields: vec![
-            AttributeFieldMeta { name: "name".into(), range_provable: false },
-            AttributeFieldMeta { name: "dob".into(), range_provable: true },
-            AttributeFieldMeta { name: "income".into(), range_provable: true },
+            AttributeFieldMeta {
+                name: "name".into(),
+                range_provable: false,
+            },
+            AttributeFieldMeta {
+                name: "dob".into(),
+                range_provable: true,
+            },
+            AttributeFieldMeta {
+                name: "income".into(),
+                range_provable: true,
+            },
         ],
     };
 
-    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
+    let (sk, pk) =
+        credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
 
     // =========================================================================
     // 2. Issuance (Authority -> User)
@@ -105,24 +113,27 @@ fn test_end_to_end_lifecycle() {
     // 5. Serialization & Transport (FR-7a QR Code Simulation)
     // =========================================================================
     let packet_bytes = to_vec(Vec::new(), &packet).expect("CBOR serialization failed");
-    
+
     assert!(
         packet_bytes.len() < 2500,
         "Proof packet exceeds the single-frame QR target: {} bytes",
         packet_bytes.len()
     );
 
-    let received_packet: AssembledPacket = from_slice(&packet_bytes).expect("CBOR deserialization failed");
+    let received_packet: AssembledPacket =
+        from_slice(&packet_bytes).expect("CBOR deserialization failed");
 
     // =========================================================================
     // 6. Verification (Verifier)
     // =========================================================================
     // First, Verifier checks and consumes the nonce to prevent replay.
-    nonce_store.consume(&received_packet.nonce).expect("Nonce rejected");
+    nonce_store
+        .consume(&received_packet.nonce)
+        .expect("Nonce rejected");
 
     // Then, Verifier verifies the cryptographic proofs.
-    let verify_results = verify_assembled_packet(&pk, &received_packet, &params)
-        .expect("Verification must succeed");
+    let verify_results =
+        verify_assembled_packet(&pk, &received_packet, &params).expect("Verification must succeed");
 
     assert_eq!(verify_results.len(), 3);
     assert!(verify_results[0], "DOB predicate should pass");
@@ -147,8 +158,14 @@ fn device_bound_proof_rejects_wrong_public_key() {
     let params = CommitmentParams::default();
     let schema = CredentialSchema {
         fields: vec![
-            AttributeFieldMeta { name: "name".into(), range_provable: false },
-            AttributeFieldMeta { name: "device_pk".into(), range_provable: false },
+            AttributeFieldMeta {
+                name: "name".into(),
+                range_provable: false,
+            },
+            AttributeFieldMeta {
+                name: "device_pk".into(),
+                range_provable: false,
+            },
         ],
     };
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
@@ -198,8 +215,14 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
     let params = CommitmentParams::default();
     let schema = CredentialSchema {
         fields: vec![
-            AttributeFieldMeta { name: "name".into(), range_provable: false },
-            AttributeFieldMeta { name: "device_pk".into(), range_provable: false },
+            AttributeFieldMeta {
+                name: "name".into(),
+                range_provable: false,
+            },
+            AttributeFieldMeta {
+                name: "device_pk".into(),
+                range_provable: false,
+            },
         ],
     };
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
@@ -244,12 +267,12 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
     let attacker_key = DeviceSecretKey::generate(&mut rng);
     let attacker_packet = assemble_proof_packet_with_device(
         &pk,
-        &credential,    // same credential blob (no Authority re-signing needed)
+        &credential, // same credential blob (no Authority re-signing needed)
         &schema,
         &[],
         &nonce,
         &params,
-        &attacker_key,  // attacker's own key — produces fresh, valid Schnorr proof
+        &attacker_key, // attacker's own key — produces fresh, valid Schnorr proof
         &mut rng,
     )
     .expect("attacker packet assembly must not error locally");
