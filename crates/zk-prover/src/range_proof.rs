@@ -104,33 +104,38 @@ pub struct AggregatedRangeProof {
     pub lower_bounds: Vec<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Input parameters for proving a single range predicate.
+pub struct RangeProofInput<'a> {
+    pub params: &'a CommitmentParams,
+    pub value: u64,
+    pub blinding: &'a BlindingFactor,
+    pub commitment: &'a Commitment,
+    pub lower_bound: u64,
+    pub n_bits: usize,
+    pub nonce: &'a [u8; 32],
+}
+
 pub fn prove_range<R: RngCore + CryptoRng>(
-    params: &CommitmentParams,
-    value: u64,
-    blinding: &BlindingFactor,
-    commitment: &Commitment,
-    lower_bound: u64,
-    n_bits: usize,
-    nonce: &[u8; 32],
+    input: RangeProofInput<'_>,
     rng: &mut R,
 ) -> Result<RangeProof, ZkError> {
-    if n_bits == 0 || n_bits > MAX_BITS {
+    if input.n_bits == 0 || input.n_bits > MAX_BITS {
         return Err(ZkError::CryptoError(format!(
-            "invalid range width: {n_bits}"
+            "invalid range width: {}",
+            input.n_bits
         )));
     }
-    if value < lower_bound {
+    if input.value < input.lower_bound {
         // Return an opaque error: leaking "range predicate is false" would
         // reveal that value < lower_bound, violating FR-8 result-only output.
         return Err(ZkError::VerificationFailed);
     }
-    let shifted = value - lower_bound;
-    if shifted >= (1u64 << n_bits) {
+    let shifted = input.value - input.lower_bound;
+    if shifted >= (1u64 << input.n_bits) {
         return Err(ZkError::CryptoError("value does not fit the range".into()));
     }
 
-    let n = n_bits.next_power_of_two();
+    let n = input.n_bits.next_power_of_two();
     let (g_vec, h_vec, u) = generators(n)?;
     let one = vec![Fr::from(1u64); n];
     let two = (0..n).map(|i| Fr::from(1u64 << i)).collect::<Vec<_>>();
@@ -144,15 +149,15 @@ pub fn prove_range<R: RngCore + CryptoRng>(
     let alpha = Fr::rand(rng);
     let rho = Fr::rand(rng);
 
-    let a = msm(&g_vec, &a_l)? + msm(&h_vec, &a_r)? + G1Projective::from(params.h) * alpha;
-    let s = msm(&g_vec, &s_l)? + msm(&h_vec, &s_r)? + G1Projective::from(params.h) * rho;
+    let a = msm(&g_vec, &a_l)? + msm(&h_vec, &a_r)? + G1Projective::from(input.params.h) * alpha;
+    let s = msm(&g_vec, &s_l)? + msm(&h_vec, &s_r)? + G1Projective::from(input.params.h) * rho;
     let a_affine = a.into_affine();
     let s_affine = s.into_affine();
-    let y = challenge_scalars(b"bp-y", nonce, &[a_affine, s_affine], &[])?;
+    let y = challenge_scalars(b"bp-y", input.nonce, &[a_affine, s_affine], &[])?;
     if y.is_zero() {
         return Err(ZkError::CryptoError("invalid Bulletproof challenge".into()));
     }
-    let z = challenge_scalars(b"bp-z", nonce, &[a_affine, s_affine], &[y])?;
+    let z = challenge_scalars(b"bp-z", input.nonce, &[a_affine, s_affine], &[y])?;
     let y_pows = powers(y, n);
     let y_inv_pows = powers(
         y.inverse()
@@ -189,13 +194,13 @@ pub fn prove_range<R: RngCore + CryptoRng>(
     let t2_scalar = inner_product(&l1, &r1);
     let tau1 = Fr::rand(rng);
     let tau2 = Fr::rand(rng);
-    let t1 = G1Projective::from(params.g) * t1_scalar + G1Projective::from(params.h) * tau1;
-    let t2 = G1Projective::from(params.g) * t2_scalar + G1Projective::from(params.h) * tau2;
+    let t1 = G1Projective::from(input.params.g) * t1_scalar + G1Projective::from(input.params.h) * tau1;
+    let t2 = G1Projective::from(input.params.g) * t2_scalar + G1Projective::from(input.params.h) * tau2;
     let t1_affine = t1.into_affine();
     let t2_affine = t2.into_affine();
     let x = challenge_scalars(
         b"bp-x",
-        nonce,
+        input.nonce,
         &[a_affine, s_affine, t1_affine, t2_affine],
         &[y, z],
     )?;
@@ -203,7 +208,7 @@ pub fn prove_range<R: RngCore + CryptoRng>(
         return Err(ZkError::CryptoError("invalid Bulletproof challenge".into()));
     }
     let x_sq = x * x;
-    let gamma = blinding.last_bit_factor(Fr::zero(), Fr::from(1u64));
+    let gamma = input.blinding.last_bit_factor(Fr::zero(), Fr::from(1u64));
     let tau_x = tau2 * x_sq + tau1 * x + z_sq * gamma;
     let mu = alpha + rho * x;
     let t_hat = t0 + t1_scalar * x + t2_scalar * x_sq;
@@ -218,12 +223,21 @@ pub fn prove_range<R: RngCore + CryptoRng>(
         .zip(r1.iter())
         .map(|(r0_i, r1_i)| *r0_i + x * *r1_i)
         .collect();
-    let (l_points, r_points, a_final, b_final) = ipa_prove(
-        l, r, g_vec, ipa_h_vec, u, nonce, a_affine, s_affine, t1_affine, t2_affine,
-    )?;
+    let (l_points, r_points, a_final, b_final) = ipa_prove(IpaProveInput {
+        a: l,
+        b: r,
+        g: g_vec,
+        h: ipa_h_vec,
+        u,
+        nonce: input.nonce,
+        a_commit: a_affine,
+        s_commit: s_affine,
+        t1: t1_affine,
+        t2: t2_affine,
+    })?;
 
     Ok(RangeProof {
-        commitment: *commitment.inner(),
+        commitment: *input.commitment.inner(),
         a: a_affine,
         s: s_affine,
         t1: t1_affine,
@@ -236,47 +250,51 @@ pub fn prove_range<R: RngCore + CryptoRng>(
         a_final,
         b_final,
         n_bits: n,
-        lower_bound,
+        lower_bound: input.lower_bound,
     })
 }
 
+/// Input parameters for proving an aggregated range predicate.
+pub struct AggregateRangeProofInput<'a> {
+    pub params: &'a CommitmentParams,
+    pub values: &'a [u64],
+    pub blindings: &'a [BlindingFactor],
+    pub commitments: &'a [Commitment],
+    pub lower_bounds: &'a [u64],
+    pub n_bits: usize,
+    pub nonce: &'a [u8; 32],
+}
+
 /// Prove several equal-width ranges with one shared logarithmic IPA.
-#[allow(clippy::too_many_arguments)]
 pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
-    params: &CommitmentParams,
-    values: &[u64],
-    blindings: &[BlindingFactor],
-    commitments: &[Commitment],
-    lower_bounds: &[u64],
-    n_bits: usize,
-    nonce: &[u8; 32],
+    input: AggregateRangeProofInput<'_>,
     rng: &mut R,
 ) -> Result<AggregatedRangeProof, ZkError> {
-    if values.is_empty()
-        || values.len() != blindings.len()
-        || values.len() != commitments.len()
-        || values.len() != lower_bounds.len()
-        || n_bits == 0
-        || n_bits > MAX_BITS
+    if input.values.is_empty()
+        || input.values.len() != input.blindings.len()
+        || input.values.len() != input.commitments.len()
+        || input.values.len() != input.lower_bounds.len()
+        || input.n_bits == 0
+        || input.n_bits > MAX_BITS
     {
         return Err(ZkError::CryptoError(
             "invalid aggregated range inputs".into(),
         ));
     }
-    for ((value, lower), commitment) in values.iter().zip(lower_bounds).zip(commitments) {
-        if value < lower || value - lower >= (1u64 << n_bits) {
+    for ((value, lower), commitment) in input.values.iter().zip(input.lower_bounds).zip(input.commitments) {
+        if value < lower || value - lower >= (1u64 << input.n_bits) {
             return Err(ZkError::CryptoError("value does not fit the range".into()));
         }
-        let expected = G1Projective::from(params.g) * Fr::from(*value)
-            + G1Projective::from(params.h)
-                * blinding_for_commitment(blindings, commitments, commitment)?;
+        let expected = G1Projective::from(input.params.g) * Fr::from(*value)
+            + G1Projective::from(input.params.h)
+                * blinding_for_commitment(input.blindings, input.commitments, commitment)?;
         if expected.into_affine() != *commitment.inner() {
             return Err(ZkError::CryptoError("commitment mismatch".into()));
         }
     }
 
-    let block_count = values.len();
-    let n = block_count * n_bits;
+    let block_count = input.values.len();
+    let n = block_count * input.n_bits;
     let (g_vec, h_vec, u) = generators(n.next_power_of_two())?;
     let n = g_vec.len();
     let mut a_l = vec![Fr::zero(); n];
@@ -284,9 +302,9 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
     let mut a_r = vec![-Fr::from(1u64); n];
     let mut two = vec![Fr::zero(); n];
     for block in 0..block_count {
-        for i in 0..n_bits {
-            let index = block * n_bits + i;
-            a_l[index] = Fr::from(((values[block] - lower_bounds[block]) >> i) & 1);
+        for i in 0..input.n_bits {
+            let index = block * input.n_bits + i;
+            a_l[index] = Fr::from(((input.values[block] - input.lower_bounds[block]) >> i) & 1);
             a_r[index] = a_l[index] - Fr::from(1u64);
             two[index] = Fr::from(1u64 << i);
         }
@@ -296,15 +314,15 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
     let s_r = (0..n).map(|_| Fr::rand(rng)).collect::<Vec<_>>();
     let alpha = Fr::rand(rng);
     let rho = Fr::rand(rng);
-    let a = msm(&g_vec, &a_l)? + msm(&h_vec, &a_r)? + G1Projective::from(params.h) * alpha;
-    let s = msm(&g_vec, &s_l)? + msm(&h_vec, &s_r)? + G1Projective::from(params.h) * rho;
+    let a = msm(&g_vec, &a_l)? + msm(&h_vec, &a_r)? + G1Projective::from(input.params.h) * alpha;
+    let s = msm(&g_vec, &s_l)? + msm(&h_vec, &s_r)? + G1Projective::from(input.params.h) * rho;
     let a_affine = a.into_affine();
     let s_affine = s.into_affine();
-    let y = challenge_scalars(b"bp-y", nonce, &[a_affine, s_affine], &[])?;
+    let y = challenge_scalars(b"bp-y", input.nonce, &[a_affine, s_affine], &[])?;
     let y_inverse = y
         .inverse()
         .ok_or_else(|| ZkError::CryptoError("invalid challenge".into()))?;
-    let z = challenge_scalars(b"bp-z", nonce, &[a_affine, s_affine], &[y])?;
+    let z = challenge_scalars(b"bp-z", input.nonce, &[a_affine, s_affine], &[y])?;
     let y_pows = powers(y, n);
     let ipa_h_vec = h_vec
         .iter()
@@ -326,8 +344,8 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
         .zip(a_r.iter().zip(two.iter()))
         .enumerate()
         .map(|(i, (y_i, (a_i, two_i)))| {
-            let block_z = if i < block_count * n_bits {
-                z_pows[i / n_bits]
+            let block_z = if i < block_count * input.n_bits {
+                z_pows[i / input.n_bits]
             } else {
                 Fr::zero()
             };
@@ -344,16 +362,16 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
     let t2_scalar = inner_product(&l1, &r1);
     let tau1 = Fr::rand(rng);
     let tau2 = Fr::rand(rng);
-    let t1 = (G1Projective::from(params.g) * t1_scalar + G1Projective::from(params.h) * tau1)
+    let t1 = (G1Projective::from(input.params.g) * t1_scalar + G1Projective::from(input.params.h) * tau1)
         .into_affine();
-    let t2 = (G1Projective::from(params.g) * t2_scalar + G1Projective::from(params.h) * tau2)
+    let t2 = (G1Projective::from(input.params.g) * t2_scalar + G1Projective::from(input.params.h) * tau2)
         .into_affine();
-    let x = challenge_scalars(b"bp-x", nonce, &[a_affine, s_affine, t1, t2], &[y, z])?;
+    let x = challenge_scalars(b"bp-x", input.nonce, &[a_affine, s_affine, t1, t2], &[y, z])?;
     let x_sq = x * x;
     let mut tau_x = tau2 * x_sq + tau1 * x;
-    for block in 0..block_count {
+    for (block, commitment) in input.commitments.iter().enumerate().take(block_count) {
         tau_x +=
-            z_pows[block] * blinding_for_commitment(blindings, commitments, &commitments[block])?;
+            z_pows[block] * blinding_for_commitment(input.blindings, input.commitments, commitment)?;
     }
     let mu = alpha + rho * x;
     let t_hat = t0 + t1_scalar * x + t2_scalar * x_sq;
@@ -373,9 +391,20 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
         ));
     }
     let (l_points, r_points, a_final, b_final) =
-        ipa_prove(l, r, g_vec, ipa_h_vec, u, nonce, a_affine, s_affine, t1, t2)?;
+        ipa_prove(IpaProveInput {
+            a: l,
+            b: r,
+            g: g_vec,
+            h: ipa_h_vec,
+            u,
+            nonce: input.nonce,
+            a_commit: a_affine,
+            s_commit: s_affine,
+            t1,
+            t2,
+        })?;
     Ok(AggregatedRangeProof {
-        commitments: commitments.iter().map(|c| *c.inner()).collect(),
+        commitments: input.commitments.iter().map(|c| *c.inner()).collect(),
         a: a_affine,
         s: s_affine,
         t1,
@@ -387,8 +416,8 @@ pub fn prove_aggregated_range<R: RngCore + CryptoRng>(
         r_points,
         a_final,
         b_final,
-        n_bits,
-        lower_bounds: lower_bounds.to_vec(),
+        n_bits: input.n_bits,
+        lower_bounds: input.lower_bounds.to_vec(),
     })
 }
 
@@ -646,19 +675,26 @@ pub fn verify_aggregated_range(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct IpaProveInput<'a> {
+    pub a: Vec<Fr>,
+    pub b: Vec<Fr>,
+    pub g: Vec<G1Affine>,
+    pub h: Vec<G1Affine>,
+    pub u: G1Projective,
+    pub nonce: &'a [u8; 32],
+    pub a_commit: G1Affine,
+    pub s_commit: G1Affine,
+    pub t1: G1Affine,
+    pub t2: G1Affine,
+}
+
 fn ipa_prove(
-    mut a: Vec<Fr>,
-    mut b: Vec<Fr>,
-    mut g: Vec<G1Affine>,
-    mut h: Vec<G1Affine>,
-    u: G1Projective,
-    nonce: &[u8; 32],
-    a_commit: G1Affine,
-    s_commit: G1Affine,
-    t1: G1Affine,
-    t2: G1Affine,
+    input: IpaProveInput<'_>,
 ) -> Result<(Vec<G1Affine>, Vec<G1Affine>, Fr, Fr), ZkError> {
+    let mut a = input.a;
+    let mut b = input.b;
+    let mut g = input.g;
+    let mut h = input.h;
     let mut l_points = Vec::new();
     let mut r_points = Vec::new();
     while a.len() > 1 {
@@ -667,14 +703,14 @@ fn ipa_prove(
         let (b_l, b_r) = b.split_at(half);
         let (g_l, g_r) = g.split_at(half);
         let (h_l, h_r) = h.split_at(half);
-        let l = msm(g_r, a_l)? + msm(h_l, b_r)? + u * inner_product(a_l, b_r);
-        let r = msm(g_l, a_r)? + msm(h_r, b_l)? + u * inner_product(a_r, b_l);
+        let l = msm(g_r, a_l)? + msm(h_l, b_r)? + input.u * inner_product(a_l, b_r);
+        let r = msm(g_l, a_r)? + msm(h_r, b_l)? + input.u * inner_product(a_r, b_l);
         let l_affine = l.into_affine();
         let r_affine = r.into_affine();
         let challenge = ipa_challenge(
-            nonce,
+            input.nonce,
             l_points.len(),
-            &[a_commit, s_commit, t1, t2],
+            &[input.a_commit, input.s_commit, input.t1, input.t2],
             l_affine,
             r_affine,
         )?;
@@ -894,8 +930,19 @@ mod tests {
         let nonce = [7u8; 32];
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &Fr::from(42u64), &blinding);
-        let proof =
-            prove_range(&params, 42, &blinding, &commitment, 0, 16, &nonce, &mut rng).unwrap();
+        let proof = prove_range(
+            RangeProofInput {
+                params: &params,
+                value: 42,
+                blinding: &blinding,
+                commitment: &commitment,
+                lower_bound: 0,
+                n_bits: 16,
+                nonce: &nonce,
+            },
+            &mut rng,
+        )
+        .unwrap();
         assert_eq!(proof.l_points.len(), 4);
         assert!(verify_range_proof(&params, &proof, &nonce).is_ok());
     }
@@ -907,8 +954,19 @@ mod tests {
         let nonce = [7u8; 32];
         let blinding = BlindingFactor::random(&mut rng);
         let commitment = Commitment::commit(&params, &Fr::from(42u64), &blinding);
-        let mut proof =
-            prove_range(&params, 42, &blinding, &commitment, 0, 16, &nonce, &mut rng).unwrap();
+        let mut proof = prove_range(
+            RangeProofInput {
+                params: &params,
+                value: 42,
+                blinding: &blinding,
+                commitment: &commitment,
+                lower_bound: 0,
+                n_bits: 16,
+                nonce: &nonce,
+            },
+            &mut rng,
+        )
+        .unwrap();
         assert!(verify_range_proof(&params, &proof, &[8u8; 32]).is_err());
         proof.l_points[0] = G1Affine::generator();
         assert!(verify_range_proof(&params, &proof, &nonce).is_err());

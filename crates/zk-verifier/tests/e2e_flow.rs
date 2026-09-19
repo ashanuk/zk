@@ -2,7 +2,7 @@ use cbor4ii::serde::{from_slice, to_vec};
 use rand::thread_rng;
 
 use zk_authority::{
-    issuance::{issue, issue_with_device_key},
+    issuance::{issue, issue_with_device_key, DeviceIssuanceInput},
     keys::credential_keygen,
 };
 use zk_core::{
@@ -10,7 +10,7 @@ use zk_core::{
     ZkError,
 };
 use zk_prover::packet::{assemble_proof_packet, assemble_proof_packet_with_device};
-use zk_prover::{AssembledPacket, DeviceSecretKey};
+use zk_prover::{AssemblePacketInput, AssembledPacket, DeviceSecretKey};
 use zk_verifier::{nonce::NonceStore, packet_verify::verify_assembled_packet};
 
 #[test]
@@ -99,12 +99,14 @@ fn test_end_to_end_lifecycle() {
     ];
 
     let packet = assemble_proof_packet(
-        &pk,
-        &credential,
-        &schema,
-        &predicates,
-        &nonce,
-        &params,
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &credential,
+            schema: &schema,
+            predicates: &predicates,
+            nonce: &nonce,
+            params: &params,
+        },
         &mut rng,
     )
     .expect("Proof assembly failed");
@@ -171,24 +173,28 @@ fn device_bound_proof_rejects_wrong_public_key() {
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
     let device_key = DeviceSecretKey::generate(&mut rng);
     let credential = issue_with_device_key(
-        &sk,
-        &pk,
-        &schema,
-        vec![Attribute::Text("Alice".into())],
-        &device_key.public_key(),
-        "DEVICE-CRED",
-        1,
+        DeviceIssuanceInput {
+            sk: &sk,
+            pk: &pk,
+            schema: &schema,
+            attributes: vec![Attribute::Text("Alice".into())],
+            device_public_key: &device_key.public_key(),
+            holder_id: "DEVICE-CRED",
+            validity_years: 5,
+        },
         &mut rng,
     )
-    .expect("device-bound issuance");
+    .expect("issue_with_device_key must succeed");
     let nonce = [19u8; 32];
     let mut packet = assemble_proof_packet_with_device(
-        &pk,
-        &credential,
-        &schema,
-        &[],
-        &nonce,
-        &params,
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &credential,
+            schema: &schema,
+            predicates: &[],
+            nonce: &nonce,
+            params: &params,
+        },
         &device_key,
         &mut rng,
     )
@@ -230,27 +236,31 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
     // Authority issues a credential binding the *legitimate* device key.
     let legitimate_key = DeviceSecretKey::generate(&mut rng);
     let credential = issue_with_device_key(
-        &sk,
-        &pk,
-        &schema,
-        vec![Attribute::Text("Alice".into())],
-        &legitimate_key.public_key(),
-        "DEVICE-CRED",
-        1,
+        DeviceIssuanceInput {
+            sk: &sk,
+            pk: &pk,
+            schema: &schema,
+            attributes: vec![Attribute::Text("Alice".into())],
+            device_public_key: &legitimate_key.public_key(),
+            holder_id: "DEVICE-CRED",
+            validity_years: 5,
+        },
         &mut rng,
     )
-    .expect("device-bound issuance");
+    .expect("issue_with_device_key must succeed");
 
     let nonce = [21u8; 32];
 
     // Sanity: the legitimate prover can verify.
     let legit_packet = assemble_proof_packet_with_device(
-        &pk,
-        &credential,
-        &schema,
-        &[],
-        &nonce,
-        &params,
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &credential,
+            schema: &schema,
+            predicates: &[],
+            nonce: &nonce,
+            params: &params,
+        },
         &legitimate_key,
         &mut rng,
     )
@@ -266,13 +276,15 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
     // blob but supply their own device secret key.
     let attacker_key = DeviceSecretKey::generate(&mut rng);
     let attacker_packet = assemble_proof_packet_with_device(
-        &pk,
-        &credential, // same credential blob (no Authority re-signing needed)
-        &schema,
-        &[],
-        &nonce,
-        &params,
-        &attacker_key, // attacker's own key — produces fresh, valid Schnorr proof
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &credential,
+            schema: &schema,
+            predicates: &[],
+            nonce: &nonce,
+            params: &params,
+        },
+        &attacker_key,
         &mut rng,
     )
     .expect("attacker packet assembly must not error locally");

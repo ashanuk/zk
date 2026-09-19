@@ -254,7 +254,7 @@ mod tests {
     use zk_core::{
         Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
     };
-    use zk_prover::assemble_proof_packet;
+    use zk_prover::{assemble_proof_packet, AssemblePacketInput};
 
     fn setup() -> (
         CredentialPublicKey,
@@ -307,8 +307,17 @@ mod tests {
             expected_text: None,
         };
 
-        let packet =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng)
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+            },
+            &mut rng,
+        )
                 .expect("packet assembly must succeed");
 
         let results = verify_assembled_packet(&pk, &packet, &params)
@@ -330,8 +339,17 @@ mod tests {
             expected_text: None,
         };
 
-        let packet =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng)
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+            },
+            &mut rng,
+        )
                 .expect("assembly");
 
         // Tamper with the nonce in the packet — simulates replay with wrong nonce.
@@ -359,8 +377,17 @@ mod tests {
             threshold: 18,
             expected_text: None,
         };
-        let mut packet =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng)
+        let mut packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+            },
+            &mut rng,
+        )
                 .expect("assembly");
 
         // Override the expiry in the packet (simulates a packet received late).
@@ -422,8 +449,17 @@ mod tests {
             },
         ];
 
-        let packet =
-            assemble_proof_packet(&pk, &cred, &schema, &predicates, &nonce, &params, &mut rng)
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &predicates,
+                nonce: &nonce,
+                params: &params,
+            },
+            &mut rng,
+        )
                 .unwrap();
         let results = verify_assembled_packet(&pk, &packet, &params).unwrap();
 
@@ -437,8 +473,18 @@ mod tests {
         let mut rng = thread_rng();
         let (pk, cred, schema, params, nonce) = setup();
 
-        let packet =
-            assemble_proof_packet(&pk, &cred, &schema, &[], &nonce, &params, &mut rng).unwrap();
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[],
+                nonce: &nonce,
+                params: &params,
+            },
+            &mut rng,
+        )
+        .unwrap();
         let results = verify_assembled_packet(&pk, &packet, &params).unwrap();
 
         assert!(
@@ -459,8 +505,17 @@ mod tests {
             threshold: 18,
             expected_text: None,
         };
-        let mut packet =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng)
+        let mut packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+            },
+            &mut rng,
+        )
                 .unwrap();
 
         // Attacker mutates the requested threshold in the packet to claim they are older
@@ -484,8 +539,17 @@ mod tests {
             threshold: 18,
             expected_text: None,
         };
-        let mut packet =
-            assemble_proof_packet(&pk, &cred, &schema, &[predicate], &nonce, &params, &mut rng)
+        let mut packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+            },
+            &mut rng,
+        )
                 .unwrap();
 
         // Mutate the linking proof to point to a different attribute index
