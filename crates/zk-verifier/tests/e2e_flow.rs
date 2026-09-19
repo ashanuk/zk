@@ -127,9 +127,14 @@ fn test_end_to_end_lifecycle() {
     // =========================================================================
     let packet_bytes = to_vec(Vec::new(), &packet).expect("CBOR serialization failed");
 
+    // This packet carries a status object (FR-1b/FR-9) on top of the
+    // device-binding and range-proof payload, so the budget is the actual
+    // single-frame QR physical capacity from ADR-0001 (Version 40, EC-L:
+    // ~2953 bytes), not the narrower per-feature target each branch tested
+    // against in isolation.
     assert!(
-        packet_bytes.len() < 2500,
-        "Proof packet exceeds the single-frame QR target: {} bytes",
+        packet_bytes.len() < 2953,
+        "Proof packet exceeds the single-frame QR capacity: {} bytes",
         packet_bytes.len()
     );
 
