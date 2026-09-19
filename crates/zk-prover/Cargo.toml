@@ -18,7 +18,6 @@ ark-ff       = { workspace = true }
 ark-ec       = { workspace = true }
 ark-bls12-381     = { workspace = true }
 ark-serialize     = { workspace = true }
-ark-crypto-primitives = { workspace = true }
 sha2         = { workspace = true }
 chrono       = { workspace = true }
 
