@@ -37,7 +37,10 @@ fn setup() -> (
 ) {
     let mut rng = thread_rng();
     let schema = CredentialSchema {
-        fields: vec![AttributeFieldMeta { name: "dob".into(), range_provable: true }],
+        fields: vec![AttributeFieldMeta {
+            name: "dob".into(),
+            range_provable: true,
+        }],
     };
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("credential keygen");
     let (status_sk, status_pk) = status_keygen(&mut rng);
@@ -94,10 +97,19 @@ fn fresh_not_revoked_status_passes_end_to_end() {
     let bytes = to_vec(Vec::new(), &packet).expect("cbor encode");
     let received: AssembledPacket = from_slice(&bytes).expect("cbor decode");
 
-    let outcome = verify_assembled_packet(&pk, &status_pk, &received, &params, DEFAULT_STATUS_MAX_AGE_SECS)
-        .expect("verification must succeed");
+    let outcome = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &received,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    )
+    .expect("verification must succeed");
 
-    assert!(outcome.predicate_results[0], "age predicate must be satisfied");
+    assert!(
+        outcome.predicate_results[0],
+        "age predicate must be satisfied"
+    );
     assert_eq!(outcome.status, StatusCheckOutcome::Fresh);
 }
 
@@ -129,7 +141,13 @@ fn revoked_status_rejects_end_to_end() {
     let bytes = to_vec(Vec::new(), &packet).expect("cbor encode");
     let received: AssembledPacket = from_slice(&bytes).expect("cbor decode");
 
-    let result = verify_assembled_packet(&pk, &status_pk, &received, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &received,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
 
     assert!(
         matches!(result, Err(ZkError::CredentialRevoked)),
@@ -164,9 +182,18 @@ fn missing_status_does_not_block_offline_verification() {
     let bytes = to_vec(Vec::new(), &packet).expect("cbor encode");
     let received: AssembledPacket = from_slice(&bytes).expect("cbor decode");
 
-    let outcome = verify_assembled_packet(&pk, &status_pk, &received, &params, DEFAULT_STATUS_MAX_AGE_SECS)
-        .expect("missing status must not block verification per SRS 4.10");
+    let outcome = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &received,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    )
+    .expect("missing status must not block verification per SRS 4.10");
 
-    assert!(outcome.predicate_results[0], "age predicate must still be satisfied");
+    assert!(
+        outcome.predicate_results[0],
+        "age predicate must still be satisfied"
+    );
     assert_eq!(outcome.status, StatusCheckOutcome::Unknown);
 }

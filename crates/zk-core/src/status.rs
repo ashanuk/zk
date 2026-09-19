@@ -141,10 +141,10 @@ mod tests {
     #[test]
     fn status_object_cbor_roundtrip() {
         let original = make_status(120, true);
-        let bytes = cbor4ii::serde::to_vec(Vec::new(), &original)
-            .expect("CBOR serialization must succeed");
-        let restored: StatusObject = cbor4ii::serde::from_slice(&bytes)
-            .expect("CBOR deserialization must succeed");
+        let bytes =
+            cbor4ii::serde::to_vec(Vec::new(), &original).expect("CBOR serialization must succeed");
+        let restored: StatusObject =
+            cbor4ii::serde::from_slice(&bytes).expect("CBOR deserialization must succeed");
         assert_eq!(restored, original);
     }
 }

@@ -74,8 +74,8 @@ fn test_end_to_end_lifecycle() {
     // =========================================================================
     // The Authority signs a status object saying this credential is not
     // revoked. The Prover opportunistically fetches and caches it.
-    let status = sign_status(&status_sk, credential_id, false, &mut rng)
-        .expect("Status signing failed");
+    let status =
+        sign_status(&status_sk, credential_id, false, &mut rng).expect("Status signing failed");
 
     // =========================================================================
     // 3. Challenge Generation (Verifier)

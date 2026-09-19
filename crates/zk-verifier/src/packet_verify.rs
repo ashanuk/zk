@@ -360,12 +360,25 @@ mod tests {
         )
         .expect("packet assembly must succeed");
 
-        let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS)
-            .expect("packet verification must succeed");
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .expect("packet verification must succeed");
 
         assert_eq!(outcome.predicate_results.len(), 1);
-        assert!(outcome.predicate_results[0], "age ≥ 18 predicate must be satisfied");
-        assert_eq!(outcome.status, StatusCheckOutcome::Unknown, "no status object was attached");
+        assert!(
+            outcome.predicate_results[0],
+            "age ≥ 18 predicate must be satisfied"
+        );
+        assert_eq!(
+            outcome.status,
+            StatusCheckOutcome::Unknown,
+            "no status object was attached"
+        );
     }
 
     #[test]
@@ -398,7 +411,13 @@ mod tests {
         let mut tampered = packet.clone();
         tampered.nonce = [0u8; 32];
 
-        let result = verify_assembled_packet(&pk, &status_pk, &tampered, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &tampered,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::VerificationFailed)),
             "wrong nonce must fail"
@@ -436,7 +455,13 @@ mod tests {
         // Override the expiry in the packet (simulates a packet received late).
         packet.expires_at = Utc::now() - Duration::seconds(1);
 
-        let result = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::CredentialExpired)),
             "expired packet must be rejected"
@@ -506,11 +531,24 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS).unwrap();
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .unwrap();
 
         assert_eq!(outcome.predicate_results.len(), 2);
-        assert!(outcome.predicate_results[0], "dob predicate must be satisfied");
-        assert!(outcome.predicate_results[1], "income predicate must be satisfied");
+        assert!(
+            outcome.predicate_results[0],
+            "dob predicate must be satisfied"
+        );
+        assert!(
+            outcome.predicate_results[1],
+            "income predicate must be satisfied"
+        );
     }
 
     #[test]
@@ -531,7 +569,14 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS).unwrap();
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .unwrap();
 
         assert!(
             outcome.predicate_results.is_empty(),
@@ -568,7 +613,13 @@ mod tests {
         // Attacker mutates the requested threshold in the packet to claim they are older
         packet.predicate_proofs[0].predicate.threshold = 21;
 
-        let result = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::VerificationFailed)),
             "tampering with the plaintext predicate must fail verification"
@@ -607,7 +658,13 @@ mod tests {
             .unwrap()
             .attr_index = 1;
 
-        let result = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::VerificationFailed)),
             "swapping the linked attribute index must fail"
@@ -620,7 +677,12 @@ mod tests {
         let (pk, _unused_status_pk, cred, schema, params, nonce) = setup();
         let (status_sk, status_pk) = status_keygen(&mut rng);
 
-        let predicate = Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None };
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
         let status = sign_status(&status_sk, &cred.id, false, &mut rng).unwrap();
 
         let packet = assemble_proof_packet(
@@ -636,7 +698,14 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS).unwrap();
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .unwrap();
 
         assert_eq!(outcome.status, StatusCheckOutcome::Fresh);
         assert!(outcome.predicate_results[0]);
@@ -648,7 +717,12 @@ mod tests {
         let (pk, _unused_status_pk, cred, schema, params, nonce) = setup();
         let (status_sk, status_pk) = status_keygen(&mut rng);
 
-        let predicate = Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None };
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
         let status = sign_status(&status_sk, &cred.id, true, &mut rng).unwrap();
 
         let packet = assemble_proof_packet(
@@ -664,7 +738,13 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let result = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
 
         assert!(
             matches!(result, Err(ZkError::CredentialRevoked)),
@@ -679,12 +759,24 @@ mod tests {
         let (pk, _unused_status_pk, cred, schema, params, nonce) = setup();
         let (status_sk, status_pk) = status_keygen(&mut rng);
 
-        let predicate = Predicate { field: "dob".into(), op: PredicateOp::AgeAtLeast, threshold: 18, expected_text: None };
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
         // Sign at an already-old timestamp, well past the freshness window —
         // mutating `issued_at` after signing would invalidate the signature,
         // since it's part of the signed message.
         let old_issued_at = Utc::now() - Duration::seconds(DEFAULT_STATUS_MAX_AGE_SECS + 3600);
-        let status = zk_authority::status::sign_status_at(&status_sk, &cred.id, false, old_issued_at, &mut rng).unwrap();
+        let status = zk_authority::status::sign_status_at(
+            &status_sk,
+            &cred.id,
+            false,
+            old_issued_at,
+            &mut rng,
+        )
+        .unwrap();
 
         let packet = assemble_proof_packet(
             AssemblePacketInput {
@@ -699,10 +791,19 @@ mod tests {
             &mut rng,
         )
         .unwrap();
-        let outcome = verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS)
-            .expect("stale-but-not-revoked status must not block verification (SRS 4.10)");
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .expect("stale-but-not-revoked status must not block verification (SRS 4.10)");
 
         assert_eq!(outcome.status, StatusCheckOutcome::Stale);
-        assert!(outcome.predicate_results[0], "predicate itself is unaffected by status staleness");
+        assert!(
+            outcome.predicate_results[0],
+            "predicate itself is unaffected by status staleness"
+        );
     }
 }

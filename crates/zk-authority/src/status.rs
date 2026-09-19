@@ -99,10 +99,12 @@ pub fn sign_status_at<R: RngCore + CryptoRng>(
 /// Serialize a Schnorr signature `(R, s)` to a flat byte vector: `[R (48) || s (32)]`.
 pub(crate) fn encode_signature(r: &G1Affine, s: &Fr) -> Result<Vec<u8>, ZkError> {
     let mut buf = Vec::with_capacity(80);
-    r.serialize_compressed(&mut buf)
-        .map_err(|e| ZkError::CryptoError(format!("status signature R serialization failed: {e}")))?;
-    s.serialize_compressed(&mut buf)
-        .map_err(|e| ZkError::CryptoError(format!("status signature s serialization failed: {e}")))?;
+    r.serialize_compressed(&mut buf).map_err(|e| {
+        ZkError::CryptoError(format!("status signature R serialization failed: {e}"))
+    })?;
+    s.serialize_compressed(&mut buf).map_err(|e| {
+        ZkError::CryptoError(format!("status signature s serialization failed: {e}"))
+    })?;
     Ok(buf)
 }
 
@@ -183,7 +185,11 @@ mod tests {
 
         assert_eq!(status.credential_id, "CRED-001");
         assert!(!status.is_revoked);
-        assert_eq!(status.signature_bytes.len(), 80, "R (48) + s (32) = 80 bytes");
+        assert_eq!(
+            status.signature_bytes.len(),
+            80,
+            "R (48) + s (32) = 80 bytes"
+        );
     }
 
     #[test]
