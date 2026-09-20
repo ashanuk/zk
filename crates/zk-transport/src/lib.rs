@@ -15,7 +15,9 @@ pub struct ChallengePacket {
 }
 
 impl ChallengePacket {
-    pub fn to_cbor(&self) -> Result<Vec<u8>, cbor4ii::serde::EncodeError<std::collections::TryReserveError>> {
+    pub fn to_cbor(
+        &self,
+    ) -> Result<Vec<u8>, cbor4ii::serde::EncodeError<std::collections::TryReserveError>> {
         cbor4ii::serde::to_vec(Vec::new(), self)
     }
 

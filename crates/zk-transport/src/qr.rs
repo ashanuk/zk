@@ -61,7 +61,7 @@ impl QrTransport {
                 frame.extend_from_slice(chunk); // payload
 
                 let code = QrCode::with_error_correction_level(&frame, qrcode::EcLevel::L)
-                .map_err(|e| QrError::Encode(e.to_string()))?;
+                    .map_err(|e| QrError::Encode(e.to_string()))?;
                 let image = code.render::<image::Luma<u8>>().build();
                 let mut png_bytes = Vec::new();
                 image
