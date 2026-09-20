@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::attribute::Attribute;
+use crate::status::StatusObject;
 
 // ============================================================================
 // Credential Schema
@@ -296,6 +297,13 @@ pub struct ProofPacket {
     /// The credential's expiry timestamp, included so the Verifier can check
     /// freshness locally without contacting the Authority (NFR-4).
     pub expires_at: DateTime<Utc>,
+
+    /// The Prover's most recently cached dynamic-status object for this
+    /// credential (FR-1b), if any. `None` means the Prover has never synced
+    /// status (e.g. pure offline use per FR-7a) — the Verifier surfaces this
+    /// as `StatusCheckOutcome::Unknown` rather than rejecting the proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusObject>,
 }
 
 // ============================================================================
@@ -323,6 +331,19 @@ pub struct PredicateResult {
 
     /// Whether this predicate was satisfied.
     pub satisfied: bool,
+}
+
+/// The result of `zk_verifier::verify_assembled_packet` — per-predicate
+/// results plus the dynamic-status disclosure (FR-9, SRS Section 4.10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacketVerificationOutcome {
+    /// One `true` per predicate, in the same order as the packet's predicates.
+    pub predicate_results: Vec<bool>,
+
+    /// Whether the credential's dynamic status was known, fresh, or stale at
+    /// verification time. An explicitly revoked credential never reaches
+    /// this struct — it short-circuits to `Err(ZkError::CredentialRevoked)`.
+    pub status: crate::status::StatusCheckOutcome,
 }
 
 // ============================================================================
@@ -381,6 +402,7 @@ mod tests {
             nonce: [0xABu8; 32],
             credential_id: "CRED-001".into(),
             expires_at: Utc::now() + Duration::hours(1),
+            status: None,
         }
     }
 

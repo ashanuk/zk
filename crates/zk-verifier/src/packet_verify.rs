@@ -13,10 +13,11 @@
 
 use chrono::Utc;
 
-use zk_authority::keys::CredentialPublicKey;
-use zk_core::{CommitmentParams, ZkError};
+use zk_authority::keys::{CredentialPublicKey, StatusPublicKey};
+use zk_core::{CommitmentParams, PacketVerificationOutcome, ZkError};
 use zk_prover::AssembledPacket;
 
+use crate::status_verify::check_status;
 use crate::verify::{
     verify_aggregated_range, verify_bbs_proof, verify_bbs_proof_with_device_commitment,
 };
@@ -28,12 +29,22 @@ use zk_prover::verify_linking_proof;
 
 /// Verify a fully assembled proof packet.
 ///
-/// Runs three checks in order for each predicate:
+/// Runs these checks in order:
 ///
 /// 1. **Expiry** — the credential must not have expired (checked once for the packet).
 /// 2. **BBS+** — signature validity and credential knowledge (one pairing check).
-/// 3. **Range proof** — the committed value satisfies the declared predicate.
-/// 4. **Linking** — the Pedersen commitment is bound to the BBS+ attribute.
+/// 3. **Status / revocation** (FR-9) — if a dynamic-status object is attached,
+///    its signature is checked and a confirmed revocation is rejected;
+///    otherwise the check proceeds (see `StatusCheckOutcome`). Deliberately
+///    run *after* the BBS+ check: it is real EC work (point deserialization +
+///    two scalar multiplications), and running it first would let a caller
+///    with no valid credential at all learn a victim's revocation status, or
+///    force that EC work on every garbage packet before BBS+'s own cheap
+///    guards (length/zero/challenge-hash checks) get a chance to reject it
+///    for free.
+/// 4. Per predicate: **Range proof** — the committed value satisfies the
+///    declared predicate — and **Linking** — the Pedersen commitment is bound
+///    to the BBS+ attribute.
 ///
 /// All checks use the nonce echoed back in the packet, which must match the
 /// nonce the Verifier originally issued (enforced by `NonceStore::consume()`
@@ -41,23 +52,34 @@ use zk_prover::verify_linking_proof;
 ///
 /// # Returns
 ///
-/// `Ok(Vec<bool>)` — one `true` per predicate when all checks pass.
+/// `Ok(PacketVerificationOutcome)` — one `true` per predicate in
+/// `predicate_results` when all checks pass, plus the dynamic-status
+/// disclosure in `status`.
 ///
 /// # Errors
 ///
-/// Returns `Err(ZkError::VerificationFailed)` or `Err(ZkError::CredentialExpired)`
-/// if any check fails. Per FR-8, errors are always opaque.
+/// Returns `Err(ZkError::VerificationFailed)`, `Err(ZkError::CredentialExpired)`,
+/// or `Err(ZkError::CredentialRevoked)` if any check fails. Per FR-8, the
+/// cryptographic failures are always opaque; expiry and revocation are
+/// distinguishable because they are intended predicate-style results, not
+/// oracle leaks.
 pub fn verify_assembled_packet(
     pk: &CredentialPublicKey,
+    status_pk: &StatusPublicKey,
     packet: &AssembledPacket,
     params: &CommitmentParams,
-) -> Result<Vec<bool>, ZkError> {
+    status_max_age_secs: i64,
+) -> Result<PacketVerificationOutcome, ZkError> {
     // ----- Credential expiry -----
     if Utc::now() >= packet.expires_at {
         return Err(ZkError::CredentialExpired);
     }
 
     // ----- BBS+ proof and device holder binding -----
+    // Must run before the status check: it's the proof of possession, and
+    // it's cheaper to reject a garbage packet with (length/zero/challenge)
+    // guards than to spend two scalar multiplications verifying a status
+    // signature first. See the doc comment above for the full rationale.
     if let Some(device_proof) = &packet.device_proof {
         verify_bbs_proof_with_device_commitment(
             pk,
@@ -108,6 +130,15 @@ pub fn verify_assembled_packet(
     } else if !packet.predicate_proofs.is_empty() {
         return Err(ZkError::VerificationFailed);
     }
+
+    // ----- Dynamic status / revocation (FR-9) -----
+    let status_outcome = check_status(
+        status_pk,
+        &packet.credential_id,
+        packet.status.as_ref(),
+        Utc::now(),
+        status_max_age_secs,
+    )?;
 
     // ----- Per-predicate range + linking -----
     let mut results = Vec::with_capacity(packet.predicate_proofs.len());
@@ -239,7 +270,10 @@ pub fn verify_assembled_packet(
         }
     }
 
-    Ok(results)
+    Ok(PacketVerificationOutcome {
+        predicate_results: results,
+        status: status_outcome,
+    })
 }
 
 // ============================================================================
@@ -250,14 +284,18 @@ pub fn verify_assembled_packet(
 mod tests {
     use super::*;
     use rand::thread_rng;
+    use zk_authority::keys::status_keygen;
+    use zk_authority::status::sign_status;
     use zk_authority::{credential_keygen, issue};
     use zk_core::{
         Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
+        StatusCheckOutcome, DEFAULT_STATUS_MAX_AGE_SECS,
     };
     use zk_prover::{assemble_proof_packet, AssemblePacketInput};
 
     fn setup() -> (
         CredentialPublicKey,
+        StatusPublicKey,
         zk_core::Credential,
         CredentialSchema,
         CommitmentParams,
@@ -287,9 +325,10 @@ mod tests {
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
         let cred = issue(&sk, &pk, &schema, attrs, "ID-001", 5, &mut rng).expect("issue");
+        let (_status_sk, status_pk) = status_keygen(&mut rng);
         let params = CommitmentParams::default();
         let nonce = [77u8; 32];
-        (pk, cred, schema, params, nonce)
+        (pk, status_pk, cred, schema, params, nonce)
     }
 
     #[test]
@@ -298,7 +337,7 @@ mod tests {
         //   Authority issues → Prover assembles packet → Verifier verifies
         // This test crosses all four crates.
         let mut rng = thread_rng();
-        let (pk, cred, schema, params, nonce) = setup();
+        let (pk, status_pk, cred, schema, params, nonce) = setup();
 
         let predicate = Predicate {
             field: "dob".into(),
@@ -315,22 +354,37 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
         .expect("packet assembly must succeed");
 
-        let results = verify_assembled_packet(&pk, &packet, &params)
-            .expect("packet verification must succeed");
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .expect("packet verification must succeed");
 
-        assert_eq!(results.len(), 1);
-        assert!(results[0], "age ≥ 18 predicate must be satisfied");
+        assert_eq!(outcome.predicate_results.len(), 1);
+        assert!(
+            outcome.predicate_results[0],
+            "age ≥ 18 predicate must be satisfied"
+        );
+        assert_eq!(
+            outcome.status,
+            StatusCheckOutcome::Unknown,
+            "no status object was attached"
+        );
     }
 
     #[test]
     fn packet_with_wrong_nonce_fails() {
         let mut rng = thread_rng();
-        let (pk, cred, schema, params, nonce) = setup();
+        let (pk, status_pk, cred, schema, params, nonce) = setup();
 
         let predicate = Predicate {
             field: "dob".into(),
@@ -347,6 +401,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
@@ -356,7 +411,13 @@ mod tests {
         let mut tampered = packet.clone();
         tampered.nonce = [0u8; 32];
 
-        let result = verify_assembled_packet(&pk, &tampered, &params);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &tampered,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::VerificationFailed)),
             "wrong nonce must fail"
@@ -367,7 +428,7 @@ mod tests {
     fn expired_packet_is_rejected_at_verify_time() {
         use chrono::Duration;
         let mut rng = thread_rng();
-        let (pk, cred, schema, params, nonce) = setup();
+        let (pk, status_pk, cred, schema, params, nonce) = setup();
 
         // Manufacture a credential that expired 1 second ago.
         // assemble_proof_packet checks expiry too, so we need to set it AFTER assembly.
@@ -385,6 +446,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
@@ -393,7 +455,13 @@ mod tests {
         // Override the expiry in the packet (simulates a packet received late).
         packet.expires_at = Utc::now() - Duration::seconds(1);
 
-        let result = verify_assembled_packet(&pk, &packet, &params);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::CredentialExpired)),
             "expired packet must be rejected"
@@ -431,6 +499,7 @@ mod tests {
         };
         let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
         let cred = issue(&sk, &pk, &schema, attrs, "ID-001", 5, &mut rng).expect("issue");
+        let (_status_sk, status_pk) = status_keygen(&mut rng);
         let params = CommitmentParams::default();
         let nonce = [77u8; 32];
 
@@ -457,21 +526,35 @@ mod tests {
                 predicates: &predicates,
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
         .unwrap();
-        let results = verify_assembled_packet(&pk, &packet, &params).unwrap();
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .unwrap();
 
-        assert_eq!(results.len(), 2);
-        assert!(results[0], "dob predicate must be satisfied");
-        assert!(results[1], "income predicate must be satisfied");
+        assert_eq!(outcome.predicate_results.len(), 2);
+        assert!(
+            outcome.predicate_results[0],
+            "dob predicate must be satisfied"
+        );
+        assert!(
+            outcome.predicate_results[1],
+            "income predicate must be satisfied"
+        );
     }
 
     #[test]
     fn zero_predicate_packet_verifies() {
         let mut rng = thread_rng();
-        let (pk, cred, schema, params, nonce) = setup();
+        let (pk, status_pk, cred, schema, params, nonce) = setup();
 
         let packet = assemble_proof_packet(
             AssemblePacketInput {
@@ -481,14 +564,22 @@ mod tests {
                 predicates: &[],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
         .unwrap();
-        let results = verify_assembled_packet(&pk, &packet, &params).unwrap();
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .unwrap();
 
         assert!(
-            results.is_empty(),
+            outcome.predicate_results.is_empty(),
             "pure selective disclosure returns empty result list"
         );
     }
@@ -497,7 +588,7 @@ mod tests {
     fn tampered_predicate_request_fails() {
         // Honest prover generates proof for age >= 18
         let mut rng = thread_rng();
-        let (pk, cred, schema, params, nonce) = setup();
+        let (pk, status_pk, cred, schema, params, nonce) = setup();
 
         let predicate = Predicate {
             field: "dob".into(),
@@ -513,6 +604,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
@@ -521,7 +613,13 @@ mod tests {
         // Attacker mutates the requested threshold in the packet to claim they are older
         packet.predicate_proofs[0].predicate.threshold = 21;
 
-        let result = verify_assembled_packet(&pk, &packet, &params);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::VerificationFailed)),
             "tampering with the plaintext predicate must fail verification"
@@ -531,7 +629,7 @@ mod tests {
     #[test]
     fn tampered_linking_proof_attr_index_fails() {
         let mut rng = thread_rng();
-        let (pk, cred, schema, params, nonce) = setup();
+        let (pk, status_pk, cred, schema, params, nonce) = setup();
 
         let predicate = Predicate {
             field: "dob".into(),
@@ -547,6 +645,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
@@ -559,10 +658,152 @@ mod tests {
             .unwrap()
             .attr_index = 1;
 
-        let result = verify_assembled_packet(&pk, &packet, &params);
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
         assert!(
             matches!(result, Err(ZkError::VerificationFailed)),
             "swapping the linked attribute index must fail"
+        );
+    }
+
+    #[test]
+    fn fresh_not_revoked_status_verifies() {
+        let mut rng = thread_rng();
+        let (pk, _unused_status_pk, cred, schema, params, nonce) = setup();
+        let (status_sk, status_pk) = status_keygen(&mut rng);
+
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
+        let status = sign_status(&status_sk, &cred.id, false, &mut rng).unwrap();
+
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: Some(&status),
+            },
+            &mut rng,
+        )
+        .unwrap();
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .unwrap();
+
+        assert_eq!(outcome.status, StatusCheckOutcome::Fresh);
+        assert!(outcome.predicate_results[0]);
+    }
+
+    #[test]
+    fn revoked_credential_is_rejected() {
+        let mut rng = thread_rng();
+        let (pk, _unused_status_pk, cred, schema, params, nonce) = setup();
+        let (status_sk, status_pk) = status_keygen(&mut rng);
+
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
+        let status = sign_status(&status_sk, &cred.id, true, &mut rng).unwrap();
+
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: Some(&status),
+            },
+            &mut rng,
+        )
+        .unwrap();
+        let result = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        );
+
+        assert!(
+            matches!(result, Err(ZkError::CredentialRevoked)),
+            "revoked credential must be rejected even though the BBS+ proof itself is valid"
+        );
+    }
+
+    #[test]
+    fn stale_status_does_not_block_verification() {
+        use chrono::Duration;
+        let mut rng = thread_rng();
+        let (pk, _unused_status_pk, cred, schema, params, nonce) = setup();
+        let (status_sk, status_pk) = status_keygen(&mut rng);
+
+        let predicate = Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 18,
+            expected_text: None,
+        };
+        // Sign at an already-old timestamp, well past the freshness window —
+        // mutating `issued_at` after signing would invalidate the signature,
+        // since it's part of the signed message.
+        let old_issued_at = Utc::now() - Duration::seconds(DEFAULT_STATUS_MAX_AGE_SECS + 3600);
+        let status = zk_authority::status::sign_status_at(
+            &status_sk,
+            &cred.id,
+            false,
+            old_issued_at,
+            &mut rng,
+        )
+        .unwrap();
+
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[predicate],
+                nonce: &nonce,
+                params: &params,
+                status: Some(&status),
+            },
+            &mut rng,
+        )
+        .unwrap();
+        let outcome = verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS,
+        )
+        .expect("stale-but-not-revoked status must not block verification (SRS 4.10)");
+
+        assert_eq!(outcome.status, StatusCheckOutcome::Stale);
+        assert!(
+            outcome.predicate_results[0],
+            "predicate itself is unaffected by status staleness"
         );
     }
 }

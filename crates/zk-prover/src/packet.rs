@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use zk_authority::keys::CredentialPublicKey;
 use zk_core::{
     Attribute, BlindingFactor, Commitment, CommitmentParams, Credential, CredentialSchema,
-    Predicate, PredicateOp, ZkError,
+    Predicate, PredicateOp, StatusObject, ZkError,
 };
 
 use crate::bbs_proof::{generate_bbs_proof, generate_bbs_proof_with_device_commitment, BbsProof};
@@ -83,6 +83,19 @@ pub struct AssembledPacket {
 
     /// The credential expiry (for local freshness check by the Verifier).
     pub expires_at: chrono::DateTime<chrono::Utc>,
+
+    /// The Prover's cached dynamic-status object for this credential
+    /// (FR-1b), if one has ever been synced. `None` when the Prover has
+    /// never had connectivity to the Authority — offline use (FR-7a)
+    /// remains fully functional; the Verifier just can't rule out
+    /// revocation and discloses that instead of failing.
+    ///
+    /// `#[serde(default, ...)]` so bytes from a Prover that predates this
+    /// field (or omits it for any other reason) still deserialize instead of
+    /// erroring on a missing key — matches `zk_core::ProofPacket::status`'s
+    /// backward-compatibility handling for the same field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusObject>,
 }
 
 /// Proof bundle for a single predicate.
@@ -130,13 +143,23 @@ pub struct AssemblePacketInput<'a> {
     pub predicates: &'a [Predicate],
     pub nonce: &'a [u8; 32],
     pub params: &'a CommitmentParams,
+
+    /// The Prover's locally cached dynamic-status object for this credential
+    /// (FR-1b, see `StatusCache`), if any has ever been synced. Pass `None`
+    /// for a Prover that has never had connectivity — offline use (FR-7a) is
+    /// unaffected.
+    pub status: Option<&'a StatusObject>,
 }
 
 /// Assemble a complete proof packet from a credential and a list of predicates.
 ///
 /// # Parameters
 ///
-/// - `input`:      the assembly input parameters.
+/// - `input`:      the assembly input parameters, including the Prover's
+///   locally cached dynamic-status object for this credential (FR-1b, see
+///   `StatusCache`), if any has ever been synced. Its `status` field is
+///   `None` for a Prover that has never had connectivity — offline use
+///   (FR-7a) is unaffected.
 /// - `rng`:        a CSPRNG.
 ///
 /// # Returns
@@ -297,6 +320,7 @@ fn assemble_proof_packet_internal<R: RngCore + CryptoRng>(
         nonce: *input.nonce,
         credential_id: input.credential.id.clone(),
         expires_at: input.credential.expires_at,
+        status: input.status.cloned(),
     })
 }
 
@@ -639,6 +663,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         );
@@ -669,6 +694,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         );
@@ -699,6 +725,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         );
@@ -725,6 +752,7 @@ mod tests {
                 predicates: &[predicate],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         );
@@ -793,6 +821,7 @@ mod tests {
                 predicates: &predicates,
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
@@ -817,6 +846,7 @@ mod tests {
                 predicates: &[],
                 nonce: &nonce,
                 params: &params,
+                status: None,
             },
             &mut rng,
         )
@@ -825,6 +855,65 @@ mod tests {
         assert!(
             packet.predicate_proofs.is_empty(),
             "no predicate proofs should be generated"
+        );
+    }
+
+    #[test]
+    fn cached_status_is_attached_to_packet() {
+        use crate::status_cache::StatusCache;
+        use zk_core::StatusObject;
+
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let status = StatusObject {
+            credential_id: cred.id.clone(),
+            is_revoked: false,
+            issued_at: Utc::now(),
+            signature_bytes: vec![0u8; 80],
+        };
+        let mut cache = StatusCache::new();
+        cache.store(status.clone());
+
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[],
+                nonce: &nonce,
+                params: &params,
+                status: cache.get(&cred.id),
+            },
+            &mut rng,
+        )
+        .expect("assembly with cached status must succeed");
+
+        assert_eq!(packet.status, Some(status));
+    }
+
+    #[test]
+    fn missing_status_leaves_packet_status_none() {
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let packet = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        )
+        .expect("assembly without status must succeed");
+
+        assert!(
+            packet.status.is_none(),
+            "offline Prover must still be able to assemble a packet"
         );
     }
 }

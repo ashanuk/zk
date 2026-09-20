@@ -48,6 +48,14 @@ pub enum ZkError {
     #[error("Credential schema mismatch: expected {expected} attributes, got {got}")]
     SchemaMismatch { expected: usize, got: usize },
 
+    /// The Authority's status object for this credential says it has been
+    /// revoked (FR-9). Unlike `VerificationFailed`, this is not an opaque
+    /// cryptographic failure — the revoked/not-revoked state is the intended
+    /// predicate-style result, not an oracle leak, and the credential holder
+    /// already knows their own credential was revoked.
+    #[error("Credential has been revoked")]
+    CredentialRevoked,
+
     // -----------------------------------------------------------------
     // Nonce errors
     // -----------------------------------------------------------------

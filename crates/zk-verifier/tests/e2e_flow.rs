@@ -3,11 +3,12 @@ use rand::thread_rng;
 
 use zk_authority::{
     issuance::{issue, issue_with_device_key, DeviceIssuanceInput},
-    keys::credential_keygen,
+    keys::{credential_keygen, status_keygen},
+    status::sign_status,
 };
 use zk_core::{
     Attribute, AttributeFieldMeta, CommitmentParams, CredentialSchema, Predicate, PredicateOp,
-    ZkError,
+    StatusCheckOutcome, ZkError, DEFAULT_STATUS_MAX_AGE_SECS,
 };
 use zk_prover::packet::{assemble_proof_packet, assemble_proof_packet_with_device};
 use zk_prover::{AssemblePacketInput, AssembledPacket, DeviceSecretKey};
@@ -41,6 +42,7 @@ fn test_end_to_end_lifecycle() {
 
     let (sk, pk) =
         credential_keygen(schema.fields.len(), &mut rng).expect("Authority keygen failed");
+    let (status_sk, status_pk) = status_keygen(&mut rng);
 
     // =========================================================================
     // 2. Issuance (Authority -> User)
@@ -66,6 +68,14 @@ fn test_end_to_end_lifecycle() {
         &mut rng,
     )
     .expect("Credential issuance failed");
+
+    // =========================================================================
+    // 2b. Dynamic Status Sync (Authority -> User, FR-1b/FR-9)
+    // =========================================================================
+    // The Authority signs a status object saying this credential is not
+    // revoked. The Prover opportunistically fetches and caches it.
+    let status =
+        sign_status(&status_sk, credential_id, false, &mut rng).expect("Status signing failed");
 
     // =========================================================================
     // 3. Challenge Generation (Verifier)
@@ -106,6 +116,7 @@ fn test_end_to_end_lifecycle() {
             predicates: &predicates,
             nonce: &nonce,
             params: &params,
+            status: Some(&status),
         },
         &mut rng,
     )
@@ -116,9 +127,14 @@ fn test_end_to_end_lifecycle() {
     // =========================================================================
     let packet_bytes = to_vec(Vec::new(), &packet).expect("CBOR serialization failed");
 
+    // This packet carries a status object (FR-1b/FR-9) on top of the
+    // device-binding and range-proof payload, so the budget is the actual
+    // single-frame QR physical capacity from ADR-0001 (Version 40, EC-L:
+    // ~2953 bytes), not the narrower per-feature target each branch tested
+    // against in isolation.
     assert!(
-        packet_bytes.len() < 2500,
-        "Proof packet exceeds the single-frame QR target: {} bytes",
+        packet_bytes.len() < 2953,
+        "Proof packet exceeds the single-frame QR capacity: {} bytes",
         packet_bytes.len()
     );
 
@@ -133,14 +149,24 @@ fn test_end_to_end_lifecycle() {
         .consume(&received_packet.nonce)
         .expect("Nonce rejected");
 
-    // Then, Verifier verifies the cryptographic proofs.
-    let verify_results =
-        verify_assembled_packet(&pk, &received_packet, &params).expect("Verification must succeed");
+    // Then, Verifier verifies the cryptographic proofs and the dynamic status.
+    let outcome = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &received_packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    )
+    .expect("Verification must succeed");
 
-    assert_eq!(verify_results.len(), 3);
-    assert!(verify_results[0], "DOB predicate should pass");
-    assert!(verify_results[1], "Income predicate should pass");
-    assert!(verify_results[2], "Name predicate should pass");
+    assert_eq!(outcome.predicate_results.len(), 3);
+    assert!(outcome.predicate_results[0], "DOB predicate should pass");
+    assert!(outcome.predicate_results[1], "Income predicate should pass");
+    assert!(outcome.predicate_results[2], "Name predicate should pass");
+    assert!(
+        outcome.status == StatusCheckOutcome::Fresh,
+        "freshly-synced, non-revoked status must report Fresh"
+    );
 
     // =========================================================================
     // 7. Replay Prevention Check
@@ -171,6 +197,7 @@ fn device_bound_proof_rejects_wrong_public_key() {
         ],
     };
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
+    let (_status_sk, status_pk) = status_keygen(&mut rng);
     let device_key = DeviceSecretKey::generate(&mut rng);
     let credential = issue_with_device_key(
         DeviceIssuanceInput {
@@ -194,16 +221,31 @@ fn device_bound_proof_rejects_wrong_public_key() {
             predicates: &[],
             nonce: &nonce,
             params: &params,
+            status: None,
         },
         &device_key,
         &mut rng,
     )
     .expect("device-bound proof");
-    assert!(verify_assembled_packet(&pk, &packet, &params).is_ok());
+    assert!(verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS
+    )
+    .is_ok());
 
     let wrong_key = DeviceSecretKey::generate(&mut rng);
     packet.device_proof.as_mut().unwrap().public_key = wrong_key.public_key();
-    assert!(verify_assembled_packet(&pk, &packet, &params).is_err());
+    assert!(verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS
+    )
+    .is_err());
 }
 
 #[test]
@@ -232,6 +274,7 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
         ],
     };
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
+    let (_status_sk, status_pk) = status_keygen(&mut rng);
 
     // Authority issues a credential binding the *legitimate* device key.
     let legitimate_key = DeviceSecretKey::generate(&mut rng);
@@ -260,13 +303,21 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
             predicates: &[],
             nonce: &nonce,
             params: &params,
+            status: None,
         },
         &legitimate_key,
         &mut rng,
     )
     .expect("legitimate device-bound proof");
     assert!(
-        verify_assembled_packet(&pk, &legit_packet, &params).is_ok(),
+        verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &legit_packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS
+        )
+        .is_ok(),
         "legitimate packet must verify"
     );
 
@@ -283,6 +334,7 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
             predicates: &[],
             nonce: &nonce,
             params: &params,
+            status: None,
         },
         &attacker_key,
         &mut rng,
@@ -293,7 +345,14 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
     // The attacker's linking_proof.commitment encodes a different scalar, so
     // verify_linking_proof fails regardless of the Schnorr proof's validity.
     assert!(
-        verify_assembled_packet(&pk, &attacker_packet, &params).is_err(),
+        verify_assembled_packet(
+            &pk,
+            &status_pk,
+            &attacker_packet,
+            &params,
+            DEFAULT_STATUS_MAX_AGE_SECS
+        )
+        .is_err(),
         "attacker with a fresh Schnorr proof for their own key must be rejected"
     );
 }
