@@ -12,3 +12,11 @@ thiserror = { workspace = true }
 qrcode    = { workspace = true }
 image     = { workspace = true }
 crc32fast = { workspace = true }
+rqrr      = { workspace = true }
+base45    = { workspace = true }
+
+[dev-dependencies]
+zk-authority = { path = "../zk-authority" }
+zk-verifier  = { path = "../zk-verifier" }
+rand         = { workspace = true }
+chrono       = { workspace = true }

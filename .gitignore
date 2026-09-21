@@ -34,3 +34,5 @@ debug/
 # Node
 node_modules/
 *.pdf
+codebase_gap_analysis.md
+*issues.md
