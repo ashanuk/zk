@@ -229,12 +229,14 @@ fn test_underage_prevention() {
             range_provable: true,
         }],
     };
-    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).unwrap();
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng)
+        .expect("Justification: Test setup failure");
 
     // Bob is born in 2012 (age ~14)
     println!("  [1/3] Authority issues ID to Bob (DOB: 2012-01-01, ~14 years old)...");
     let user_attrs = vec![Attribute::Date("2012-01-01".into())];
-    let cred = issue(&sk, &pk, &schema, user_attrs, "CRED-BOB", 30, &mut rng).unwrap();
+    let cred = issue(&sk, &pk, &schema, user_attrs, "CRED-BOB", 30, &mut rng)
+        .expect("Justification: Test setup failure");
 
     // Verifier asks: age >= 21
     println!("  [2/3] Verifier challenges: Prove age >= 21...");
@@ -346,7 +348,8 @@ fn test_revocation_detection() {
             range_provable: true,
         }],
     };
-    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).unwrap();
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng)
+        .expect("Justification: Test setup failure");
     let (status_sk, status_pk) = status_keygen(&mut rng);
 
     println!(
@@ -362,9 +365,10 @@ fn test_revocation_detection() {
         30,
         &mut rng,
     )
-    .unwrap();
+    .expect("Justification: Test setup failure");
     // revoked = true!
-    let revoked_status = sign_status(&status_sk, cred_id, true, &mut rng).unwrap();
+    let revoked_status = sign_status(&status_sk, cred_id, true, &mut rng)
+        .expect("Justification: Test setup failure");
 
     let mut nonce_store = NonceStore::new();
     let nonce = nonce_store.generate(&mut rng);
@@ -388,7 +392,7 @@ fn test_revocation_detection() {
         },
         &mut rng,
     )
-    .unwrap();
+    .expect("Justification: Test setup failure");
 
     println!("  [3/3] Verifier evaluates proof packet against Authority status key...");
     let verify_result = verify_assembled_packet(
