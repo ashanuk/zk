@@ -71,7 +71,7 @@ Use a compact binary encoding (not JSON) to maximize QR capacity:
 
 1. **Serialize** the proof using a compact format (CBOR or Protocol Buffers)
 2. **Compress** if the proof exceeds 2 KB (zlib/deflate)
-3. **Encode** as binary-mode QR (not base64 — binary mode is ~33% more efficient)
+3. **Encode** using Base45 into Alphanumeric-mode QR. While binary mode is theoretically more space-efficient, Base45 prevents standard smartphone cameras from displaying raw binary garbage to users when scanned outside of our app, greatly improving UX. Note that Base45 expands the payload size by exactly 50%, so the max raw payload per frame should be around 400 bytes to keep QR version density manageable.
 
 ## Chunking Strategy (if needed)
 
