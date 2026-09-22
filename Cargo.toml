@@ -4,6 +4,7 @@ members = [
     "crates/zk-authority",
     "crates/zk-prover",
     "crates/zk-verifier",
+    "crates/zk-transport",
 ]
 resolver = "2"
 
@@ -74,3 +75,10 @@ serde_json = "=1.0.140"
 # --- Timestamp handling ---
 # chrono: date/time arithmetic for converting DOB to age, credential expiry.
 chrono = { version = "=0.4.41", features = ["serde"] }
+
+# --- QR Transport ---
+qrcode    = "=0.14.1"
+image     = { version = "=0.25.6", default-features = false, features = ["png"] }
+crc32fast = "=1.4.2"
+rqrr      = "=0.11.0"
+base45    = "=3.2.0"

@@ -1,0 +1,22 @@
+[package]
+name    = "zk-transport"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zk-core   = { path = "../zk-core" }
+zk-prover = { path = "../zk-prover" }
+serde     = { workspace = true }
+cbor4ii   = { workspace = true }
+thiserror = { workspace = true }
+qrcode    = { workspace = true }
+image     = { workspace = true }
+crc32fast = { workspace = true }
+rqrr      = { workspace = true }
+base45    = { workspace = true }
+
+[dev-dependencies]
+zk-authority = { path = "../zk-authority" }
+zk-verifier  = { path = "../zk-verifier" }
+rand         = { workspace = true }
+chrono       = { workspace = true }
