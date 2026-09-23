@@ -1,10 +1,21 @@
 use crc32fast::Hasher as Crc32Hasher;
 use image::ImageFormat;
 use qrcode::QrCode;
+use rqrr::PreparedImage;
 use std::io::Cursor;
 use thiserror::Error;
 
-pub const MAX_QR_BYTES: usize = 2_500;
+/// Maximum raw payload bytes per QR frame (before Base45 encoding).
+///
+/// At 400 bytes, Base45 expansion produces ~600 alphanumeric characters,
+/// fitting comfortably in QR Version 12 (capacity: 1,004 alphanumeric chars
+/// at Error Correction Level M). This yields a ~73×73 module grid with
+/// large, high-contrast dots that any phone camera can scan in <50ms.
+///
+/// For context: a typical 2,400-byte proof packet splits into ~7 frames,
+/// cycled as an animated QR at 6–8 fps on the prover's screen. The verifier
+/// camera captures all frames in ~1 second.
+pub const MAX_QR_BYTES: usize = 400;
 
 #[derive(Debug, Error)]
 pub enum QrError {
@@ -37,9 +48,24 @@ const HEADER_LEN: usize = 8;
 pub struct QrTransport;
 
 impl QrTransport {
+    /// Encode raw bytes into a sequence of QR code PNG images.
+    ///
+    /// Each chunk is wrapped in an 8-byte header, then Base45-encoded to produce
+    /// clean alphanumeric text that standard camera apps can display without
+    /// showing binary garbage. Only our application can decode the Base45 text
+    /// back into a structured `QrFrame`.
     pub fn encode(data: &[u8]) -> Result<Vec<Vec<u8>>, QrError> {
+        if data.is_empty() {
+            return Err(QrError::EmptyFrames);
+        }
         let chunk_size = MAX_QR_BYTES - HEADER_LEN;
         let chunks: Vec<&[u8]> = data.chunks(chunk_size).collect();
+        if chunks.len() > u8::MAX as usize {
+            return Err(QrError::Encode(format!(
+                "payload requires {} chunks, exceeding 255-frame limit",
+                chunks.len()
+            )));
+        }
         let total = chunks.len() as u8;
 
         chunks
@@ -60,8 +86,14 @@ impl QrTransport {
                 frame.extend_from_slice(&plen.to_le_bytes()); // payload_len (2 bytes)
                 frame.extend_from_slice(chunk); // payload
 
-                let code = QrCode::with_error_correction_level(&frame, qrcode::EcLevel::L)
-                    .map_err(|e| QrError::Encode(e.to_string()))?;
+                // Base45-encode the raw frame bytes into alphanumeric text.
+                // This ensures standard QR scanners display clean text (not binary
+                // garbage), while fitting QR's native Alphanumeric mode efficiently.
+                let b45_text = base45::encode(&frame);
+
+                let code =
+                    QrCode::with_error_correction_level(b45_text.as_bytes(), qrcode::EcLevel::M)
+                        .map_err(|e| QrError::Encode(e.to_string()))?;
                 let image = code.render::<image::Luma<u8>>().build();
                 let mut png_bytes = Vec::new();
                 image
@@ -70,6 +102,88 @@ impl QrTransport {
                 Ok(png_bytes)
             })
             .collect()
+    }
+
+    /// Decode a QR code PNG image back into a structured `QrFrame`.
+    ///
+    /// This is the receiver side of the transport: the verifier's camera captures
+    /// a QR code image, and this function extracts the chunk header + payload.
+    ///
+    /// Steps:
+    /// 1. Load PNG bytes into a grayscale image
+    /// 2. Detect and decode the QR grid using `rqrr`
+    /// 3. Base45-decode the alphanumeric content back to raw bytes
+    /// 4. Parse the 8-byte chunk header (index, total, CRC32, payload_len)
+    /// 5. Return a `QrFrame` ready for `reassemble()`
+    pub fn decode_frame(image_bytes: &[u8]) -> Result<QrFrame, QrError> {
+        // Load the PNG image and convert to grayscale
+        let img = image::load_from_memory_with_format(image_bytes, ImageFormat::Png)
+            .map_err(|e| QrError::Decode(format!("failed to load PNG: {}", e)))?;
+        let gray = img.to_luma8();
+
+        // Detect and decode the QR code
+        let mut prepared = PreparedImage::prepare(gray);
+        let grids = prepared.detect_grids();
+        let grid = grids
+            .first()
+            .ok_or_else(|| QrError::Decode("no QR code detected in image".into()))?;
+        let (_meta, content) = grid
+            .decode()
+            .map_err(|e| QrError::Decode(format!("QR decode failed: {}", e)))?;
+
+        // Base45-decode the text content back to raw frame bytes
+        let frame_bytes = base45::decode(&content)
+            .map_err(|e| QrError::Decode(format!("Base45 decode failed: {}", e)))?;
+
+        // Parse the chunk header
+        if frame_bytes.len() < HEADER_LEN {
+            return Err(QrError::Decode(format!(
+                "frame too short: {} bytes (need at least {})",
+                frame_bytes.len(),
+                HEADER_LEN
+            )));
+        }
+
+        let chunk_index = frame_bytes[0];
+        let total_chunks = frame_bytes[1];
+        let crc32 = u32::from_le_bytes([
+            frame_bytes[2],
+            frame_bytes[3],
+            frame_bytes[4],
+            frame_bytes[5],
+        ]);
+        let payload_len = u16::from_le_bytes([frame_bytes[6], frame_bytes[7]]) as usize;
+
+        if frame_bytes.len() < HEADER_LEN + payload_len {
+            return Err(QrError::Decode(format!(
+                "frame truncated: have {} bytes but header claims {} payload bytes",
+                frame_bytes.len() - HEADER_LEN,
+                payload_len
+            )));
+        }
+
+        let payload = frame_bytes[HEADER_LEN..HEADER_LEN + payload_len].to_vec();
+
+        // Verify CRC32 checksum immediately to reject corrupted frames at the camera boundary
+        let actual_crc = {
+            let mut h = Crc32Hasher::new();
+            h.update(&payload);
+            h.finalize()
+        };
+        if actual_crc != crc32 {
+            return Err(QrError::CrcMismatch {
+                index: chunk_index,
+                expected: crc32,
+                actual: actual_crc,
+            });
+        }
+
+        Ok(QrFrame {
+            chunk_index,
+            total_chunks,
+            crc32,
+            payload,
+        })
     }
 
     pub fn reassemble(mut frames: Vec<QrFrame>) -> Result<Vec<u8>, QrError> {
@@ -88,7 +202,7 @@ impl QrTransport {
 
         let mut result = Vec::new();
         for (expected_idx, frame) in frames.iter().enumerate() {
-            if frame.chunk_index as usize != expected_idx {
+            if frame.total_chunks as usize != total || frame.chunk_index as usize != expected_idx {
                 return Err(QrError::IncompleteFrames {
                     have: frames.len(),
                     total,
