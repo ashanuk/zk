@@ -1188,10 +1188,13 @@ dependencies = [
  "crc32fast",
  "image",
  "qrcode",
+ "rand",
  "serde",
  "thiserror",
+ "zk-authority",
  "zk-core",
  "zk-prover",
+ "zk-verifier",
 ]
 
 [[package]]
