@@ -102,8 +102,8 @@ fn empty_channel_receives_return_error() {
     use zk_transport::nfc::NfcError;
 
     let mut channel = InMemoryNfcChannel::new();
-    assert_eq!(channel.has_verifier_message(), false);
-    assert_eq!(channel.has_prover_message(), false);
+    assert!(!channel.has_verifier_message());
+    assert!(!channel.has_prover_message());
 
     assert!(matches!(channel.prover_receives(), Err(NfcError::Empty)));
     assert!(matches!(channel.verifier_receives(), Err(NfcError::Empty)));
