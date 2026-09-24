@@ -1,3 +1,4 @@
+pub mod nfc;
 pub mod qr;
 
 use serde::{Deserialize, Serialize};
