@@ -14,7 +14,9 @@ use zk_core::{
 };
 use zk_prover::packet::assemble_proof_packet;
 use zk_prover::{AssemblePacketInput, AssembledPacket};
+use zk_transport::nfc::{InMemoryNfcChannel, NdefRecordType, NfcError, NfcTransport};
 use zk_transport::qr::{QrTransport, MAX_QR_BYTES};
+use zk_transport::ChallengePacket;
 use zk_verifier::{nonce::NonceStore, packet_verify::verify_assembled_packet};
 
 fn main() {
@@ -31,8 +33,9 @@ fn main() {
         "replay" | "--replay" => test_replay_prevention(),
         "corrupt" | "--corrupt" => test_qr_corruption(),
         "revoked" | "--revoked" => test_revocation_detection(),
+        "nfc" | "--nfc" => test_nfc_flow(),
         _ => {
-            println!("Running ALL 5 manual test scenarios:\n");
+            println!("Running ALL 6 manual test scenarios:\n");
             test_happy_path();
             println!("\n--------------------------------------------------------\n");
             test_underage_prevention();
@@ -42,8 +45,10 @@ fn main() {
             test_qr_corruption();
             println!("\n--------------------------------------------------------\n");
             test_revocation_detection();
+            println!("\n--------------------------------------------------------\n");
+            test_nfc_flow();
             println!("\n========================================================");
-            println!("  ALL 5 SCENARIOS COMPLETED SUCCESSFULLY!              ");
+            println!("  ALL 6 SCENARIOS COMPLETED SUCCESSFULLY!              ");
             println!("========================================================\n");
         }
     }
@@ -411,4 +416,162 @@ fn test_revocation_detection() {
         }
         _ => panic!("CRITICAL ERROR: Revoked credential was verified!"),
     }
+}
+
+// ============================================================================
+// SCENARIO 6: NFC Two-Tap Transport Flow (FR-7c NDEF Simulation)
+// ============================================================================
+fn test_nfc_flow() {
+    println!("▶ SCENARIO 6: NFC Two-Tap NDEF Simulator (FR-7c)");
+    println!("  Simulating physical NFC tap-and-release exchange between Verifier and Prover.\n");
+
+    let mut rng = thread_rng();
+    let params = CommitmentParams::default();
+
+    // 1. Setup Authority & Issue Credential
+    println!("  [1/6] Authority issues identity credential (DOB: 1999-12-31, Age: 26)...");
+    let schema = CredentialSchema {
+        fields: vec![AttributeFieldMeta {
+            name: "dob".into(),
+            range_provable: true,
+        }],
+    };
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("Keygen failed");
+    let (_status_sk, status_pk) = status_keygen(&mut rng);
+
+    let user_attrs = vec![Attribute::Date("1999-12-31".into())];
+    let cred = issue(&sk, &pk, &schema, user_attrs, "CRED-NFC-001", 30, &mut rng)
+        .expect("Issuance failed");
+
+    // 2. Setup NFC In-Memory Channel & Nonce Store
+    let mut channel = InMemoryNfcChannel::new();
+    let mut nonce_store = NonceStore::new();
+    let nonce = nonce_store.generate(&mut rng);
+
+    // 3. Tap 1: Verifier presents Challenge to Prover
+    println!("  [2/6] [TAP 1] Verifier creates challenge (predicate: age >= 21) & taps Prover...");
+    let challenge = ChallengePacket {
+        nonce,
+        predicates: vec![Predicate {
+            field: "dob".into(),
+            op: PredicateOp::AgeAtLeast,
+            threshold: 21,
+            expected_text: None,
+        }],
+        verifier_id: "verifier-terminal-nfc".into(),
+    };
+
+    let challenge_record =
+        NfcTransport::encode_challenge(&challenge).expect("Failed to encode challenge into NDEF");
+    assert_eq!(challenge_record.record_type, NdefRecordType::Challenge);
+    println!(
+        "        ✓ Challenge encoded as NDEF record (payload: {} bytes)",
+        challenge_record.payload.len()
+    );
+
+    channel.verifier_sends(challenge_record);
+
+    // Prover reads the challenge
+    let received_challenge_record = channel
+        .prover_receives()
+        .expect("Prover failed to receive challenge from NFC buffer");
+    let decoded_challenge = NfcTransport::decode_challenge(&received_challenge_record)
+        .expect("Failed to decode challenge");
+    println!(
+        "        ✓ Prover read challenge (verifier_id: '{}', nonce: {:02x?}...)",
+        decoded_challenge.verifier_id,
+        &decoded_challenge.nonce[0..4]
+    );
+
+    // Verify tap-and-release physics: channel buffer should now be empty!
+    let second_read = channel.prover_receives();
+    assert!(matches!(second_read, Err(NfcError::Empty)));
+    println!(
+        "        ✓ Verified single-read tap physics: NFC buffer cleared immediately upon read."
+    );
+
+    // 4. Prover generates ZK proof
+    println!("  [3/6] Prover generates ZK proof (BBS+ selective disclosure + Bulletproofs IPA)...");
+    let packet = assemble_proof_packet(
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &cred,
+            schema: &schema,
+            predicates: &decoded_challenge.predicates,
+            nonce: &decoded_challenge.nonce,
+            params: &params,
+            status: None,
+        },
+        &mut rng,
+    )
+    .expect("Proof assembly failed");
+
+    let proof_bytes = to_vec(Vec::new(), &packet).expect("CBOR proof serialization failed");
+    println!("        ✓ ZK Proof assembled: {} bytes", proof_bytes.len());
+    println!(
+        "        ✓ Size check: {} bytes < 32,767 bytes (NFC Type 4 hard limit)",
+        proof_bytes.len()
+    );
+
+    // 5. Tap 2: Prover taps Verifier with Proof
+    println!("  [4/6] [TAP 2] Prover encodes proof into NDEF Proof record & taps Verifier...");
+    let proof_record =
+        NfcTransport::encode_proof_bytes(&proof_bytes).expect("Failed to encode proof into NDEF");
+    assert_eq!(proof_record.record_type, NdefRecordType::Proof);
+
+    channel.prover_sends(proof_record);
+    assert!(channel.has_prover_message());
+
+    let received_proof_record = channel
+        .verifier_receives()
+        .expect("Verifier failed to receive proof from NFC buffer");
+    assert!(!channel.has_prover_message());
+    println!(
+        "        ✓ Verifier received NDEF Proof record (payload: {} bytes)",
+        received_proof_record.payload.len()
+    );
+
+    // 6. Verifier verifies proof and consumes nonce
+    println!("  [5/6] Verifier validates NDEF record type & verifies proof packet...");
+    let proof_payload = NfcTransport::decode_proof_bytes(&received_proof_record)
+        .expect("Failed to decode proof bytes from NDEF");
+    let received_packet: AssembledPacket =
+        from_slice(proof_payload).expect("CBOR deserialization failed");
+
+    nonce_store
+        .consume(&received_packet.nonce)
+        .expect("Nonce replay check failed");
+    println!("        ✓ Fresh session nonce consumed (replay attack prevented)");
+
+    let verify_result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &received_packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    )
+    .expect("Proof verification failed");
+
+    assert!(verify_result.predicate_results[0]);
+    println!("        ✓ Predicate verified: age >= 21 evaluated to TRUE!");
+
+    // 7. Limit & error check tests
+    println!("  [6/6] Testing NFC error handling (empty payload & size limit > 32,767 bytes)...");
+    let empty_err = NfcTransport::encode_proof_bytes(&[]);
+    assert_eq!(empty_err.unwrap_err(), NfcError::EmptyPayload);
+    println!("        ✓ Correctly rejected empty payload (0 bytes) with NfcError::EmptyPayload!");
+
+    let oversized = vec![0u8; 33_000];
+    let oversized_err = NfcTransport::encode_proof_bytes(&oversized);
+    match oversized_err {
+        Err(NfcError::PayloadTooLarge { size }) => {
+            println!(
+                "        ✓ Correctly rejected oversized payload ({} bytes > 32,767 bytes)!",
+                size
+            );
+        }
+        _ => panic!("Expected PayloadTooLarge error!"),
+    }
+
+    println!("\n  🎉 NFC TWO-TAP VERIFICATION DEMO COMPLETE: SUCCESS!");
 }

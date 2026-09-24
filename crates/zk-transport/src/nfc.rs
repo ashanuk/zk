@@ -3,10 +3,12 @@ use thiserror::Error;
 
 const NFC_TYPE4_MAX_BYTES: usize = 32_767;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum NfcError {
     #[error("NFC channel is empty — no message waiting")]
     Empty,
+    #[error("NFC payload cannot be empty")]
+    EmptyPayload,
     #[error("Payload exceeds NFC Type 4 NDEF limit of {NFC_TYPE4_MAX_BYTES} bytes: got {size}")]
     PayloadTooLarge { size: usize },
     #[error("CBOR serialization error: {0}")]
@@ -58,6 +60,9 @@ impl NfcTransport {
     }
 
     pub fn encode_proof_bytes(proof_bytes: &[u8]) -> Result<NdefRecord, NfcError> {
+        if proof_bytes.is_empty() {
+            return Err(NfcError::EmptyPayload);
+        }
         if proof_bytes.len() > NFC_TYPE4_MAX_BYTES {
             return Err(NfcError::PayloadTooLarge {
                 size: proof_bytes.len(),
@@ -67,6 +72,19 @@ impl NfcTransport {
             record_type: NdefRecordType::Proof,
             payload: proof_bytes.to_vec(),
         })
+    }
+
+    pub fn decode_proof_bytes(record: &NdefRecord) -> Result<&[u8], NfcError> {
+        if record.record_type != NdefRecordType::Proof {
+            return Err(NfcError::WrongType {
+                expected: NdefRecordType::Proof,
+                actual: record.record_type.clone(),
+            });
+        }
+        if record.payload.is_empty() {
+            return Err(NfcError::EmptyPayload);
+        }
+        Ok(&record.payload)
     }
 }
 
@@ -79,6 +97,12 @@ pub struct InMemoryNfcChannel {
 impl InMemoryNfcChannel {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn has_verifier_message(&self) -> bool {
+        self.verifier_to_prover.is_some()
+    }
+    pub fn has_prover_message(&self) -> bool {
+        self.prover_to_verifier.is_some()
     }
     pub fn verifier_sends(&mut self, record: NdefRecord) {
         self.verifier_to_prover = Some(record);

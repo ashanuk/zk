@@ -35,8 +35,8 @@ fn in_memory_channel_two_tap_flow() {
     };
     channel.prover_sends(proof_record);
     let result = channel.verifier_receives().expect("verifier_receives");
-    assert_eq!(result.record_type, NdefRecordType::Proof);
-    assert_eq!(result.payload, vec![0x01, 0x02, 0x03]);
+    let payload = NfcTransport::decode_proof_bytes(&result).expect("decode_proof_bytes");
+    assert_eq!(payload, &[0x01, 0x02, 0x03]);
 }
 
 #[test]
@@ -47,6 +47,102 @@ fn ndef_payload_over_limit_is_rejected() {
         result.is_err(),
         "payload > 32 KB must be rejected by NFC encoder"
     );
+}
+
+#[test]
+fn empty_proof_payload_is_rejected() {
+    let result = NfcTransport::encode_proof_bytes(&[]);
+    assert_eq!(
+        result.unwrap_err(),
+        zk_transport::nfc::NfcError::EmptyPayload
+    );
+
+    let empty_record = NdefRecord {
+        record_type: NdefRecordType::Proof,
+        payload: vec![],
+    };
+    let decode_result = NfcTransport::decode_proof_bytes(&empty_record);
+    assert_eq!(
+        decode_result.unwrap_err(),
+        zk_transport::nfc::NfcError::EmptyPayload
+    );
+}
+
+#[test]
+fn wrong_record_type_returns_error() {
+    use zk_transport::nfc::NfcError;
+
+    let challenge = test_challenge();
+    let challenge_record = NfcTransport::encode_challenge(&challenge).unwrap();
+
+    // Trying to decode challenge as proof
+    let proof_decode_err = NfcTransport::decode_proof_bytes(&challenge_record);
+    assert!(matches!(
+        proof_decode_err,
+        Err(NfcError::WrongType {
+            expected: NdefRecordType::Proof,
+            actual: NdefRecordType::Challenge,
+        })
+    ));
+
+    // Trying to decode proof as challenge
+    let proof_record = NfcTransport::encode_proof_bytes(&[0x42]).unwrap();
+    let challenge_decode_err = NfcTransport::decode_challenge(&proof_record);
+    assert!(matches!(
+        challenge_decode_err,
+        Err(NfcError::WrongType {
+            expected: NdefRecordType::Challenge,
+            actual: NdefRecordType::Proof,
+        })
+    ));
+}
+
+#[test]
+fn empty_channel_receives_return_error() {
+    use zk_transport::nfc::NfcError;
+
+    let mut channel = InMemoryNfcChannel::new();
+    assert_eq!(channel.has_verifier_message(), false);
+    assert_eq!(channel.has_prover_message(), false);
+
+    assert!(matches!(channel.prover_receives(), Err(NfcError::Empty)));
+    assert!(matches!(channel.verifier_receives(), Err(NfcError::Empty)));
+}
+
+#[test]
+fn corrupt_cbor_challenge_fails_decode() {
+    use zk_transport::nfc::NfcError;
+
+    let corrupt_record = NdefRecord {
+        record_type: NdefRecordType::Challenge,
+        payload: vec![0xFF, 0xFE, 0x00],
+    };
+    let err = NfcTransport::decode_challenge(&corrupt_record);
+    assert!(matches!(err, Err(NfcError::Cbor(_))));
+}
+
+#[test]
+fn channel_inspection_helpers_reflect_state() {
+    let mut channel = InMemoryNfcChannel::new();
+    assert!(!channel.has_verifier_message());
+    assert!(!channel.has_prover_message());
+
+    let challenge = test_challenge();
+    let challenge_record = NfcTransport::encode_challenge(&challenge).unwrap();
+    channel.verifier_sends(challenge_record);
+
+    assert!(channel.has_verifier_message());
+    assert!(!channel.has_prover_message());
+
+    let _ = channel.prover_receives().unwrap();
+    assert!(!channel.has_verifier_message());
+
+    let proof_record = NfcTransport::encode_proof_bytes(&[0x10, 0x20]).unwrap();
+    channel.prover_sends(proof_record);
+
+    assert!(channel.has_prover_message());
+    let _ = channel.verifier_receives().unwrap();
+    assert!(!channel.has_prover_message());
 }
 
 #[test]
@@ -120,8 +216,9 @@ fn full_nfc_two_tap_challenge_proof_flow() {
     channel.prover_sends(proof_record);
 
     let received_proof = channel.verifier_receives().unwrap();
+    let proof_payload = NfcTransport::decode_proof_bytes(&received_proof).unwrap();
     let received_packet: zk_prover::AssembledPacket =
-        cbor4ii::serde::from_slice(&received_proof.payload).unwrap();
+        cbor4ii::serde::from_slice(proof_payload).unwrap();
 
     nonce_store.consume(&received_packet.nonce).unwrap();
 
