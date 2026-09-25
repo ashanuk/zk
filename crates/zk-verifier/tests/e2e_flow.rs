@@ -356,3 +356,152 @@ fn device_binding_rejects_attacker_with_fresh_schnorr_proof() {
         "attacker with a fresh Schnorr proof for their own key must be rejected"
     );
 }
+
+// ============================================================================
+// verify_packet_consuming_nonce — atomic nonce + verify (FR-6)
+// ============================================================================
+
+fn setup_simple() -> (
+    zk_authority::keys::CredentialPublicKey,
+    zk_authority::keys::StatusPublicKey,
+    zk_core::Credential,
+    zk_core::CredentialSchema,
+    zk_core::CommitmentParams,
+) {
+    let mut rng = thread_rng();
+    let attrs = vec![
+        Attribute::Date("1998-05-15".into()),
+        Attribute::Text("199812345V".into()),
+        Attribute::Text("Alice".into()),
+    ];
+    let schema = zk_core::CredentialSchema {
+        fields: vec![
+            zk_core::AttributeFieldMeta { name: "dob".into(), range_provable: true },
+            zk_core::AttributeFieldMeta { name: "nic".into(), range_provable: false },
+            zk_core::AttributeFieldMeta { name: "name".into(), range_provable: false },
+        ],
+    };
+    let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
+    let cred = zk_authority::issuance::issue(&sk, &pk, &schema, attrs, "ATOMIC-001", 5, &mut rng)
+        .expect("issue");
+    let (_ssk, status_pk) = status_keygen(&mut rng);
+    let params = CommitmentParams::default();
+    (pk, status_pk, cred, schema, params)
+}
+
+#[test]
+fn verify_packet_consuming_nonce_rejects_replay() {
+    let mut rng = thread_rng();
+    let (pk, status_pk, cred, schema, params) = setup_simple();
+
+    let mut store = NonceStore::new();
+    let nonce = store.generate(&mut rng);
+
+    let predicate = Predicate {
+        field: "dob".into(),
+        op: PredicateOp::AgeAtLeast,
+        threshold: 18,
+        expected_text: None,
+    };
+    let packet = assemble_proof_packet(
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &cred,
+            schema: &schema,
+            predicates: &[predicate],
+            nonce: &nonce,
+            params: &params,
+            status: None,
+        },
+        &mut rng,
+    )
+    .expect("assembly");
+
+    // First call must succeed and consume the nonce.
+    let result1 = zk_verifier::packet_verify::verify_packet_consuming_nonce(
+        &mut store,
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
+    assert!(result1.is_ok(), "first verification must succeed: {:?}", result1);
+
+    // Second call with the same packet (same nonce) must fail with InvalidNonce.
+    let result2 = zk_verifier::packet_verify::verify_packet_consuming_nonce(
+        &mut store,
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
+    assert!(
+        matches!(result2, Err(ZkError::InvalidNonce { .. })),
+        "replay must be rejected with InvalidNonce, got: {:?}",
+        result2
+    );
+}
+
+#[test]
+fn verify_packet_consuming_nonce_consumes_nonce_even_on_bad_proof() {
+    let mut rng = thread_rng();
+    let (pk, status_pk, cred, schema, params) = setup_simple();
+
+    let mut store = NonceStore::new();
+    let nonce = store.generate(&mut rng);
+
+    let predicate = Predicate {
+        field: "dob".into(),
+        op: PredicateOp::AgeAtLeast,
+        threshold: 18,
+        expected_text: None,
+    };
+    let mut packet = assemble_proof_packet(
+        AssemblePacketInput {
+            pk: &pk,
+            credential: &cred,
+            schema: &schema,
+            predicates: &[predicate],
+            nonce: &nonce,
+            params: &params,
+            status: None,
+        },
+        &mut rng,
+    )
+    .expect("assembly");
+
+    // Corrupt the BBS proof so crypto verification fails.
+    packet.bbs_proof.challenge = ark_bls12_381::Fr::from(0u64);
+
+    // First call: bad proof → VerificationFailed, nonce must still be consumed.
+    let result1 = zk_verifier::packet_verify::verify_packet_consuming_nonce(
+        &mut store,
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
+    assert!(
+        matches!(result1, Err(ZkError::VerificationFailed)),
+        "corrupted proof must fail, got: {:?}",
+        result1
+    );
+
+    // Second call: nonce must already be consumed — even after a failed attempt.
+    let result2 = zk_verifier::packet_verify::verify_packet_consuming_nonce(
+        &mut store,
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
+    assert!(
+        matches!(result2, Err(ZkError::InvalidNonce { .. })),
+        "nonce must be gone after failed attempt, got: {:?}",
+        result2
+    );
+}

@@ -276,6 +276,36 @@ pub fn verify_assembled_packet(
     })
 }
 
+/// Atomically consume the nonce and verify the assembled proof packet.
+///
+/// This is the preferred top-level entry point for the Verifier. It ensures
+/// the nonce is consumed **regardless** of whether the proof passes or fails
+/// (FR-6: "discard/mark each nonce as used right after a verification attempt
+/// (successful or not)"). Using `verify_assembled_packet` directly requires
+/// the caller to call `NonceStore::consume()` first; this function removes
+/// that obligation and closes the gap where a caller might forget.
+///
+/// # Errors
+///
+/// - `ZkError::InvalidNonce` — nonce is unknown, expired, or already used.
+///   Returned before any cryptographic work is done.
+/// - All errors from `verify_assembled_packet` — returned after nonce consumption.
+pub fn verify_packet_consuming_nonce(
+    store: &mut crate::nonce::NonceStore,
+    pk: &zk_authority::keys::CredentialPublicKey,
+    status_pk: &zk_authority::keys::StatusPublicKey,
+    packet: &zk_prover::AssembledPacket,
+    params: &zk_core::CommitmentParams,
+    status_max_age_secs: i64,
+) -> Result<zk_core::PacketVerificationOutcome, zk_core::ZkError> {
+    // Consume the nonce first — even if the packet is garbage.
+    // This matches FR-6: "discard/mark each nonce as used right after
+    // a verification attempt (successful or not)".
+    store.consume(&packet.nonce)?;
+    verify_assembled_packet(pk, status_pk, packet, params, status_max_age_secs)
+}
+
+
 // ============================================================================
 // Tests
 // ============================================================================
