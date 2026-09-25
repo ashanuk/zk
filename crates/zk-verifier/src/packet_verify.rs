@@ -126,6 +126,11 @@ pub fn verify_assembled_packet(
     }
 
     if let Some(range_proof) = &packet.aggregate_range_proof {
+        // Structural consistency: a range proof without any predicate proofs is
+        // contradictory — there is nothing the range proof can be bound to.
+        if packet.predicate_proofs.is_empty() {
+            return Err(ZkError::VerificationFailed);
+        }
         verify_aggregated_range(params, range_proof, &packet.nonce)?;
     } else if !packet.predicate_proofs.is_empty() {
         return Err(ZkError::VerificationFailed);
