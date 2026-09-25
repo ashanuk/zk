@@ -199,6 +199,43 @@ fn assemble_proof_packet_internal<R: RngCore + CryptoRng>(
         return Err(ZkError::CredentialExpired);
     }
 
+    // ----- Guard: predicate input validation -----
+    // Validate before any cryptographic work to give callers clear errors
+    // rather than opaque CryptoError or panics deep in the proof stack.
+    for predicate in input.predicates {
+        if predicate.field.is_empty() {
+            return Err(ZkError::InvalidInput {
+                reason: "predicate field name must not be empty",
+            });
+        }
+        if !input.schema.fields.iter().any(|f| f.name == predicate.field) {
+            return Err(ZkError::InvalidInput {
+                reason: "predicate field name does not exist in the credential schema",
+            });
+        }
+        match predicate.op {
+            PredicateOp::IntegerAtLeast | PredicateOp::AgeAtLeast => {
+                if predicate.threshold == 0 {
+                    return Err(ZkError::InvalidInput {
+                        reason: "threshold must be > 0 for numeric predicates",
+                    });
+                }
+            }
+            PredicateOp::TextEquals => {
+                if predicate
+                    .expected_text
+                    .as_ref()
+                    .map(|s| s.is_empty())
+                    .unwrap_or(true)
+                {
+                    return Err(ZkError::InvalidInput {
+                        reason: "TextEquals predicate requires a non-empty expected_text",
+                    });
+                }
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Step 1 — Generate the BBS+ proof.
     //
@@ -757,8 +794,13 @@ mod tests {
             &mut rng,
         );
         assert!(
-            matches!(result, Err(ZkError::CryptoError(..))),
-            "unknown field must return CryptoError"
+            // Previously returned CryptoError when the field lookup failed deep in
+            // the crypto stack. The new input validation catches unknown fields
+            // before any cryptographic work, returning the more informative
+            // InvalidInput variant.
+            matches!(result, Err(ZkError::InvalidInput { .. })),
+            "unknown field must return InvalidInput (caught at validation boundary), got: {:?}",
+            result
         );
     }
 
@@ -914,6 +956,94 @@ mod tests {
         assert!(
             packet.status.is_none(),
             "offline Prover must still be able to assemble a packet"
+        );
+    }
+
+    // ── Input validation tests ────────────────────────────────────────────────
+
+    #[test]
+    fn empty_field_name_is_rejected_at_assembly() {
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let result = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[Predicate {
+                    field: "".into(), // empty — must be rejected
+                    op: PredicateOp::AgeAtLeast,
+                    threshold: 18,
+                    expected_text: None,
+                }],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        );
+        assert!(
+            matches!(result, Err(ZkError::InvalidInput { .. })),
+            "empty field name must return InvalidInput, got: {:?}",
+            result
+        );
+    }
+
+    #[test]
+    fn unknown_field_name_is_rejected_at_assembly() {
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let result = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[Predicate {
+                    field: "income".into(), // not in schema
+                    op: PredicateOp::IntegerAtLeast,
+                    threshold: 50000,
+                    expected_text: None,
+                }],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        );
+        assert!(
+            result.is_err(),
+            "unknown field name must return an error, got Ok"
+        );
+    }
+
+    #[test]
+    fn zero_threshold_integer_predicate_is_rejected_at_assembly() {
+        let mut rng = thread_rng();
+        let (pk, cred, schema, params, nonce) = setup();
+
+        let result = assemble_proof_packet(
+            AssemblePacketInput {
+                pk: &pk,
+                credential: &cred,
+                schema: &schema,
+                predicates: &[Predicate {
+                    field: "dob".into(),
+                    op: PredicateOp::AgeAtLeast,
+                    threshold: 0, // vacuously true — must be rejected
+                    expected_text: None,
+                }],
+                nonce: &nonce,
+                params: &params,
+                status: None,
+            },
+            &mut rng,
+        );
+        assert!(
+            matches!(result, Err(ZkError::InvalidInput { .. })),
+            "zero threshold must return InvalidInput, got: {:?}",
+            result
         );
     }
 }
