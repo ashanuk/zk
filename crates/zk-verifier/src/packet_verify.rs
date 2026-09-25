@@ -310,7 +310,6 @@ pub fn verify_packet_consuming_nonce(
     verify_assembled_packet(pk, status_pk, packet, params, status_max_age_secs)
 }
 
-
 // ============================================================================
 // Tests
 // ============================================================================

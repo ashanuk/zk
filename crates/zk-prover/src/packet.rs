@@ -208,7 +208,12 @@ fn assemble_proof_packet_internal<R: RngCore + CryptoRng>(
                 reason: "predicate field name must not be empty",
             });
         }
-        if !input.schema.fields.iter().any(|f| f.name == predicate.field) {
+        if !input
+            .schema
+            .fields
+            .iter()
+            .any(|f| f.name == predicate.field)
+        {
             return Err(ZkError::InvalidInput {
                 reason: "predicate field name does not exist in the credential schema",
             });

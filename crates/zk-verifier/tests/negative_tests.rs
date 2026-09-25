@@ -43,9 +43,18 @@ fn make_cred() -> (
     ];
     let schema = CredentialSchema {
         fields: vec![
-            AttributeFieldMeta { name: "dob".into(), range_provable: true },
-            AttributeFieldMeta { name: "nic".into(), range_provable: false },
-            AttributeFieldMeta { name: "name".into(), range_provable: false },
+            AttributeFieldMeta {
+                name: "dob".into(),
+                range_provable: true,
+            },
+            AttributeFieldMeta {
+                name: "nic".into(),
+                range_provable: false,
+            },
+            AttributeFieldMeta {
+                name: "name".into(),
+                range_provable: false,
+            },
         ],
     };
     let (sk, pk) = credential_keygen(attrs.len(), &mut rng).expect("keygen");
@@ -88,8 +97,13 @@ fn truncated_m_hats_fails() {
 
     packet.bbs_proof.m_hats.pop(); // remove one attribute response scalar
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::VerificationFailed)),
         "truncated m_hats must fail, got: {:?}",
@@ -119,8 +133,13 @@ fn extra_m_hats_fails() {
 
     packet.bbs_proof.m_hats.push(Fr::rand(&mut rng)); // inject extra scalar
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::VerificationFailed)),
         "extra m_hats must fail, got: {:?}",
@@ -151,8 +170,13 @@ fn zero_a_prime_is_rejected() {
 
     packet.bbs_proof.a_prime = ark_bls12_381::G1Affine::zero();
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::VerificationFailed)),
         "zero A' must be rejected, got: {:?}",
@@ -182,8 +206,13 @@ fn corrupted_challenge_fails() {
 
     packet.bbs_proof.challenge = Fr::rand(&mut rng);
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::VerificationFailed)),
         "corrupted challenge must fail, got: {:?}",
@@ -220,8 +249,13 @@ fn corrupted_range_commitment_fails() {
         }
     }
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::VerificationFailed)),
         "corrupted range commitment must fail, got: {:?}",
@@ -254,8 +288,13 @@ fn dangling_range_proof_with_no_predicates_fails() {
     packet.predicate_proofs.clear();
     // aggregate_range_proof is still Some — mismatch with zero predicates.
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::VerificationFailed)),
         "dangling range proof must fail, got: {:?}",
@@ -291,8 +330,13 @@ fn status_object_for_different_credential_fails() {
     )
     .expect("assembly");
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::VerificationFailed)),
         "status for different credential must fail, got: {:?}",
@@ -326,8 +370,13 @@ fn expired_credential_is_rejected() {
     // Backdate the expiry by 1 second so it is definitively expired.
     packet.expires_at = Utc::now() - Duration::seconds(1);
 
-    let result =
-        verify_assembled_packet(&pk, &status_pk, &packet, &params, DEFAULT_STATUS_MAX_AGE_SECS);
+    let result = verify_assembled_packet(
+        &pk,
+        &status_pk,
+        &packet,
+        &params,
+        DEFAULT_STATUS_MAX_AGE_SECS,
+    );
     assert!(
         matches!(result, Err(ZkError::CredentialExpired)),
         "expired credential must be rejected, got: {:?}",

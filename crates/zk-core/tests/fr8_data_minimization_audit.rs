@@ -12,8 +12,8 @@
 //! test will fail to compile if any future developer adds fields to the struct
 //! (e.g., adding `raw_attributes` or `debug_crypto_info`).
 
-use zk_core::PacketVerificationOutcome;
 use zk_core::status::StatusCheckOutcome;
+use zk_core::PacketVerificationOutcome;
 
 #[test]
 fn packet_verification_outcome_must_not_leak_additional_data() {

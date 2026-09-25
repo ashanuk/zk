@@ -376,9 +376,18 @@ fn setup_simple() -> (
     ];
     let schema = zk_core::CredentialSchema {
         fields: vec![
-            zk_core::AttributeFieldMeta { name: "dob".into(), range_provable: true },
-            zk_core::AttributeFieldMeta { name: "nic".into(), range_provable: false },
-            zk_core::AttributeFieldMeta { name: "name".into(), range_provable: false },
+            zk_core::AttributeFieldMeta {
+                name: "dob".into(),
+                range_provable: true,
+            },
+            zk_core::AttributeFieldMeta {
+                name: "nic".into(),
+                range_provable: false,
+            },
+            zk_core::AttributeFieldMeta {
+                name: "name".into(),
+                range_provable: false,
+            },
         ],
     };
     let (sk, pk) = credential_keygen(schema.fields.len(), &mut rng).expect("keygen");
@@ -426,7 +435,11 @@ fn verify_packet_consuming_nonce_rejects_replay() {
         &params,
         DEFAULT_STATUS_MAX_AGE_SECS,
     );
-    assert!(result1.is_ok(), "first verification must succeed: {:?}", result1);
+    assert!(
+        result1.is_ok(),
+        "first verification must succeed: {:?}",
+        result1
+    );
 
     // Second call with the same packet (same nonce) must fail with InvalidNonce.
     let result2 = zk_verifier::packet_verify::verify_packet_consuming_nonce(
