@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useDemo } from '../state/DemoContext'
+import { useDemo } from '../state/demoState'
 import { WasmCredential, WasmDeviceKey, generateProofPacket } from '../wasmClient'
 import { issueCredential, syncStatus, type StatusResponse } from '../api'
 import type { PredicateInput } from '../types'

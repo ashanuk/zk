@@ -1,14 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { initWasm, WasmIssuerParams } from '../wasmClient'
 import { fetchPublicParams } from '../api'
-
-interface DemoState {
-  issuer: WasmIssuerParams | null
-  error: string | null
-  retry: () => void
-}
-
-const DemoContext = createContext<DemoState>({ issuer: null, error: null, retry: () => {} })
+import { DemoContext } from './demoState'
 
 // Loads the wasm engine, then fetches the Authority's public params from
 // zk-server once. Both the Prover (to build proofs) and the offline Verifier
@@ -43,8 +36,4 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return <DemoContext.Provider value={{ issuer, error, retry }}>{children}</DemoContext.Provider>
-}
-
-export function useDemo(): DemoState {
-  return useContext(DemoContext)
 }

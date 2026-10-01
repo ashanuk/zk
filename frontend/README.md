@@ -15,7 +15,7 @@ For the full system, setup and run modes, see the [root README](../README.md).
 | `npm run dev:lan` | Same, over HTTPS on your LAN, so phones get camera access for QR scanning |
 | `npm run build` | Rebuild wasm, type-check, production build into `dist/` |
 | `npm run lint` | oxlint |
-| `npm run android:emulator` | Build the APK, install it on the running emulator or USB phone, forward port 8080, launch |
+| `npm run android:emulator` | Boot an emulator if no device is connected, build the APK, install it, forward port 8080, launch |
 | `npm run cap:android` / `cap:ios` | Build and open the native project in Android Studio / Xcode |
 
 `npm run build:wasm` regenerates `src/wasm/` from `../crates/zk-wasm`. It runs automatically before `dev` and `build`, and its output is not committed.

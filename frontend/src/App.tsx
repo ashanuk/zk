@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { DemoProvider, useDemo } from './state/DemoContext'
+import { DemoProvider } from './state/DemoContext'
+import { useDemo } from './state/demoState'
 import { ProverPanel } from './components/ProverPanel'
 import { VerifierPanel } from './components/VerifierPanel'
 import { AuthorityPanel } from './components/AuthorityPanel'

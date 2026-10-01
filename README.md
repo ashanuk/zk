@@ -129,12 +129,11 @@ avdmanager create avd -n zk_pixel7 -k "system-images;android-36;google_apis;x86_
 Then, each time:
 
 ```bash
-~/Android/Sdk/emulator/emulator -avd zk_pixel7 &    # or plug in a phone with USB debugging enabled
 cargo run -p zk-server
 cd frontend && npm run android:emulator
 ```
 
-`android:emulator` builds the web app, syncs it into the Android project and builds a debug APK. It then installs and launches the app.
+[`android:emulator`](frontend/scripts/android-emulator.sh) uses a connected phone (USB debugging enabled) if there is one. Otherwise it boots an emulator itself: `$ZK_AVD`, or the first one found. It then builds the web app, syncs it into the Android project, builds a debug APK, and installs and launches it. It warns if `zk-server` isn't running.
 
 The app reaches the backend at `http://localhost:8080`: the script runs `adb reverse tcp:8080 tcp:8080`, which forwards that port to your machine. Android normally blocks plain HTTP. [`network_security_config.xml`](frontend/android/app/src/main/res/xml/network_security_config.xml) allows it only for loopback and `10.0.2.2` (the emulator's alias for your machine), so any other backend host must use HTTPS.
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useDemo } from '../state/DemoContext'
+import { useDemo } from '../state/demoState'
 import { WasmNonceStore, verifyProofPacket } from '../wasmClient'
 import { createNonce, verifyPacket } from '../api'
 import type { VerifyOutcome } from '../types'

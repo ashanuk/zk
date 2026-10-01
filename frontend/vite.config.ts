@@ -9,6 +9,11 @@ export default defineConfig(({ mode }) => ({
   // the camera on secure origins.
   plugins: [react(), ...(mode === 'lan' ? [basicSsl()] : [])],
   server: {
+    // `cap sync` copies each build into the native projects; don't let the
+    // dev server treat those copies as source changes and reload the page.
+    watch: {
+      ignored: ['**/android/**', '**/ios/**'],
+    },
     // Forward API calls to zk-server (`cargo run -p zk-server`) in dev, so
     // the browser sees a single origin and no CORS is involved.
     proxy: {
