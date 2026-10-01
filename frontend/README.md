@@ -1,32 +1,39 @@
-# React + TypeScript + Vite
+# Frontend: ZK Identity demo app
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A React + Vite app with three tabs: Prover, Verifier and Authority. It is packaged for Android and iOS with Capacitor.
 
-Currently, two official plugins are available:
+- **Prover:** generates proofs **on the device** using the Rust crypto core compiled to WebAssembly (`../crates/zk-wasm`). Attribute values and the device key never leave the device.
+- **Authority and online Verifier:** run on `zk-server` (`../crates/zk-server`).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+For the full system, setup and run modes, see the [root README](../README.md).
 
-## React Compiler
+## Scripts
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Command | Does |
+|---|---|
+| `npm run dev` | Rebuild wasm, start the dev server on :5173 (forwards `/api` to `zk-server`) |
+| `npm run dev:lan` | Same, over HTTPS on your LAN, so phones get camera access for QR scanning |
+| `npm run build` | Rebuild wasm, type-check, production build into `dist/` |
+| `npm run lint` | oxlint |
+| `npm run android:emulator` | Build the APK, install it on the running emulator or USB phone, forward port 8080, launch |
+| `npm run cap:android` / `cap:ios` | Build and open the native project in Android Studio / Xcode |
 
-## Expanding the Oxlint configuration
+`npm run build:wasm` regenerates `src/wasm/` from `../crates/zk-wasm`. It runs automatically before `dev` and `build`, and its output is not committed.
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+## Layout
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
+| Path | What it is |
+|---|---|
+| `src/api.ts` | HTTP client for `zk-server` |
+| `src/wasmClient.ts` | Loader for the wasm crypto core |
+| `src/state/DemoContext.tsx` | Loads wasm and the Authority's public parameters |
+| `src/components/ProverPanel.tsx` | Device key, enrolment, status sync, proof generation |
+| `src/components/VerifierPanel.tsx` | Online/offline verification |
+| `src/components/AuthorityPanel.tsx` | Revocation |
+| `src/components/QrDisplay.tsx`, `QrScanner.tsx` | QR transport: animated QR display and camera scanner |
+| `src/index.css`, `src/App.css` | Neo-brutalist theme: tokens, light/dark, components |
+| `android/`, `ios/` | Capacitor native shells (camera permission, network security config) |
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Configuration
+
+Set `VITE_API_URL` when the backend isn't on the same origin, for example in app builds (see `.env.example`). Set `ZK_SERVER_URL` to change where the dev server forwards `/api` requests.

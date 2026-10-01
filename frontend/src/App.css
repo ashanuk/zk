@@ -540,6 +540,8 @@ input[type='checkbox']:focus-visible {
 }
 
 .boot button {
+  flex: none;
+  white-space: nowrap;
   color: var(--on-accent);
   background: #fff;
 }

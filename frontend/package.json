@@ -17,7 +17,8 @@
     "cap:android": "npm run cap:sync && npx cap open android",
     "cap:ios": "npm run cap:sync && npx cap open ios",
     "android:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug",
-    "android:install": "npm run android:apk && adb install -r android/app/build/outputs/apk/debug/app-debug.apk"
+    "android:install": "npm run android:apk && adb install -r android/app/build/outputs/apk/debug/app-debug.apk",
+    "android:emulator": "VITE_API_URL=http://localhost:8080 npm run cap:sync && cd android && ./gradlew assembleDebug && adb reverse tcp:8080 tcp:8080 && adb install -r app/build/outputs/apk/debug/app-debug.apk && adb shell monkey -p lk.aca.zkidentity.demo -c android.intent.category.LAUNCHER 1"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",
