@@ -101,14 +101,23 @@ export function QrScanner({
         <p className="status-error">{shownError}</p>
       ) : (
         <>
-          <video ref={videoRef} muted playsInline />
+          <div className="viewfinder">
+            <video ref={videoRef} muted playsInline />
+            <span className="live" aria-hidden="true">
+              Live
+            </span>
+          </div>
           <p className="hint">
             Point the camera at the QR code.
             {progress.total > 1 && ` Captured ${progress.received}/${progress.total} frames…`}
           </p>
         </>
       )}
-      <button onClick={onCancel}>Cancel</button>
+      <div className="actions">
+        <button className="btn-secondary" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
     </div>
   )
 }

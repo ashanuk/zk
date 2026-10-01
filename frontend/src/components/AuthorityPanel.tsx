@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { revokeCredential } from '../api'
+import { PanelTitle, Step } from './Step'
 
 // Stands in for the Authority's hotline / lost-phone operator console (FR-9).
 // Issuance itself is requested from the Prover tab (FR-1).
@@ -22,10 +23,9 @@ export function AuthorityPanel() {
 
   return (
     <div className="panel">
-      <h2>Authority (issuer)</h2>
+      <PanelTitle role="Authority" subtitle="Issuer · signs credentials, not involved in verification" />
 
-      <section className="step">
-        <h3>Revoke a credential (FR-9)</h3>
+      <Step n="!" title="Revoke a credential" refs="FR-9">
         <p className="hint">
           Simulates the hotline / lost-phone scenario. Afterwards, online verification rejects the
           credential immediately. An offline Verifier relies on the status the Prover last synced,
@@ -33,13 +33,15 @@ export function AuthorityPanel() {
         </p>
         <label>
           Credential ID
-          <input value={credentialId} onChange={(e) => setCredentialId(e.target.value)} />
+          <input className="mono" value={credentialId} onChange={(e) => setCredentialId(e.target.value)} />
         </label>
-        <button disabled={!credentialId.trim() || busy} onClick={handleRevoke}>
-          Revoke
-        </button>
+        <div className="actions">
+          <button className="btn-danger" disabled={!credentialId.trim() || busy} onClick={handleRevoke}>
+            Revoke
+          </button>
+        </div>
         {message && <p className={message.ok ? 'status-ok' : 'status-error'}>{message.text}</p>}
-      </section>
+      </Step>
     </div>
   )
 }

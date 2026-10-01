@@ -14,7 +14,6 @@ export function QrDisplay({ data, label }: { data: Uint8Array; label: string }) 
   const [index, setIndex] = useState(0)
 
   useEffect(() => {
-    setIndex(0)
     if (urls.length < 2) return
     const id = setInterval(() => setIndex((i) => (i + 1) % urls.length), FRAME_INTERVAL_MS)
     return () => clearInterval(id)
@@ -22,10 +21,10 @@ export function QrDisplay({ data, label }: { data: Uint8Array; label: string }) 
 
   return (
     <figure className="qr">
-      <img src={urls[index]} alt={label} />
+      <img src={urls[index % urls.length]} alt={label} />
       <figcaption>
         {label}
-        {urls.length > 1 && ` — animated, frame ${index + 1}/${urls.length}`}
+        {urls.length > 1 && ` · frame ${(index % urls.length) + 1}/${urls.length}`}
       </figcaption>
     </figure>
   )

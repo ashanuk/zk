@@ -6,6 +6,7 @@ import type { VerifyOutcome } from '../types'
 import { bytesToBase64, hexToBytes } from '../bytes'
 import { QrDisplay } from './QrDisplay'
 import { QrScanner } from './QrScanner'
+import { PanelTitle, Step } from './Step'
 
 // Online: nonce + verification on zk-server (FR-7b), which also refreshes
 // revocation status live from the Authority (FR-9).
@@ -13,7 +14,8 @@ import { QrScanner } from './QrScanner'
 // and a local nonce store (FR-7a, NFR-3) — no network at all.
 type Mode = 'online' | 'offline'
 
-export function VerifierPanel() {
+/** `active`: this tab is visible — the camera only runs while it is. */
+export function VerifierPanel({ active }: { active: boolean }) {
   const { issuer } = useDemo()
   const [mode, setMode] = useState<Mode>('online')
   const [nonceStore] = useState(() => new WasmNonceStore())
@@ -70,105 +72,132 @@ export function VerifierPanel() {
 
   return (
     <div className="panel">
-      <h2>Verifier (relying party)</h2>
+      <PanelTitle role="Verifier" subtitle="Relying party · learns yes/no, never the values" />
 
-      <section className="step">
-        <h3>Channel (FR-7)</h3>
-        <label className="checkbox-row">
-          <input
-            type="radio"
-            name="verifier-mode"
-            checked={mode === 'online'}
-            onChange={() => handleModeChange('online')}
-          />
-          Online — verify on the server, with a live revocation check (FR-7b, FR-9)
-        </label>
-        <label className="checkbox-row">
-          <input
-            type="radio"
-            name="verifier-mode"
-            checked={mode === 'offline'}
-            onChange={() => handleModeChange('offline')}
-          />
-          Offline — verify on this device, no network (FR-7a)
-        </label>
-      </section>
+      <Step n="↔" title="Channel" refs="FR-7">
+        <div className="segmented" role="radiogroup" aria-label="Verification channel">
+          <label className={mode === 'online' ? 'checked' : ''}>
+            <input
+              type="radio"
+              name="verifier-mode"
+              checked={mode === 'online'}
+              onChange={() => handleModeChange('online')}
+            />
+            <strong>Online</strong>
+            <span>Server verifies, with live revocation check (FR-7b, FR-9)</span>
+          </label>
+          <label className={mode === 'offline' ? 'checked' : ''}>
+            <input
+              type="radio"
+              name="verifier-mode"
+              checked={mode === 'offline'}
+              onChange={() => handleModeChange('offline')}
+            />
+            <strong>Offline</strong>
+            <span>This device verifies, no network at all (FR-7a)</span>
+          </label>
+        </div>
+      </Step>
 
-      <section className="step">
-        <h3>1. Issue a session nonce (FR-3, FR-6)</h3>
-        <button onClick={handleGenerateNonce}>Generate nonce</button>
+      <Step n={1} title="Issue a session nonce" refs="FR-3 · FR-6">
+        <div className="actions">
+          <button onClick={handleGenerateNonce}>{nonce ? 'New nonce' : 'Generate nonce'}</button>
+        </div>
         {nonce && nonceBytes && (
-          <div>
+          <div className="output">
             <p className="hint">Let the Prover scan this QR code, or copy the text into the Prover tab.</p>
             <QrDisplay data={nonceBytes} label="Session nonce" />
             <textarea readOnly rows={2} value={nonce} onFocus={(e) => e.target.select()} />
           </div>
         )}
-      </section>
+      </Step>
 
-      <section className="step">
-        <h3>2. Verify the proof packet (FR-5, FR-8)</h3>
-        {scanning ? (
+      <Step n={2} title="Verify the proof packet" refs="FR-5 · FR-8">
+        {scanning && active ? (
           <QrScanner onResult={handleScanned} onCancel={() => setScanning(false)} />
         ) : (
-          <button onClick={() => setScanning(true)}>Scan proof QR</button>
+          <div className="actions">
+            <button className="btn-secondary" onClick={() => setScanning(true)}>
+              Scan proof QR
+            </button>
+          </div>
         )}
         <label>
           …or paste the proof packet from the Prover
           <textarea
-            rows={6}
+            rows={5}
             placeholder="paste the proof packet from the Prover tab"
             value={packetInput}
             onChange={(e) => setPacketInput(e.target.value)}
           />
         </label>
-        <button disabled={!issuer || !packetInput.trim() || busy} onClick={() => handleVerify()}>
-          {busy ? 'Verifying…' : 'Verify'}
-        </button>
+        <div className="actions">
+          <button disabled={!issuer || !packetInput.trim() || busy} onClick={() => handleVerify()}>
+            {busy ? 'Verifying…' : 'Verify'}
+          </button>
+        </div>
         <p className="hint">
           Verifying the same packet twice demonstrates replay rejection (FR-6) — the second attempt
           fails because the nonce was already consumed.
         </p>
-      </section>
+      </Step>
 
-      {error && <p className="status-error">Rejected: {error}</p>}
+      {error && (
+        <section className="verdict rejected" aria-live="polite">
+          <p className="verdict-word">Rejected</p>
+          <p>{error}</p>
+        </section>
+      )}
 
       {result && (
-        <section className="result">
-          <p className={result.valid ? 'status-ok' : 'status-error'}>
-            {result.valid ? 'All predicates satisfied.' : 'Not all predicates satisfied.'}
-          </p>
+        <section className={`verdict ${result.valid ? 'accepted' : 'rejected'}`} aria-live="polite">
+          <p className="verdict-word">{result.valid ? 'Verified' : 'Not satisfied'}</p>
           <table>
             <thead>
               <tr>
-                <th>Field</th>
-                <th>Predicate</th>
+                <th>Claim</th>
                 <th>Result</th>
               </tr>
             </thead>
             <tbody>
               {result.results.map((r, i) => (
                 <tr key={i}>
-                  <td>{r.field}</td>
+                  <td>{describePredicate(r.field, r.op, r.threshold)}</td>
                   <td>
-                    {r.op} {r.threshold}
+                    <span className={`chip ${r.satisfied ? 'chip-yes' : 'chip-no'}`}>
+                      {r.satisfied ? 'Yes' : 'No'}
+                    </span>
                   </td>
-                  <td>{r.satisfied ? '✅ yes' : '❌ no'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p className="hint">
-            Dynamic status: {result.status}{' '}
+          <p className="verdict-meta">
+            <span className={`chip chip-status-${result.status.toLowerCase()}`}>
+              Status: {result.status}
+            </span>{' '}
             {result.liveStatusChecked
-              ? '(checked live with the Authority)'
-              : '(from the Prover’s last sync)'}{' '}
-            — no raw attribute value was ever received (FR-8).
+              ? 'checked live with the Authority.'
+              : 'from the Prover’s last sync.'}{' '}
+            No raw attribute value was ever received (FR-8).
           </p>
         </section>
       )}
     </div>
   )
+}
+
+function describePredicate(field: string, op: string, threshold: number): string {
+  switch (op) {
+    case 'AgeAtLeast':
+      return `age ≥ ${threshold}`
+    case 'IntegerAtLeast':
+      return `${field} ≥ ${threshold}`
+    case 'TextEquals':
+      return `${field} matches the requested value`
+    default:
+      return `${field} ${op} ${threshold}`
+  }
 }
 
 function errorText(e: unknown): string {

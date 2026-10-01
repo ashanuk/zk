@@ -1,5 +1,47 @@
+/* Neo-brutalist theme tokens. Fonts are bundled (@fontsource, imported in
+   main.tsx) rather than loaded from a CDN, so the offline Capacitor build
+   (FR-7a, NFR-3) renders identically with no network. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+
+  --paper: #fff4dc;
+  --dots: #e9d9b4;
+  --surface: #ffffff;
+  --ink: #111111;
+  --muted: #3f3b33;
+  --line: #111111;
+  --focus-bg: #fffbe8;
+  --disabled-bg: #e6dfcf;
+
+  /* Accent fills always carry dark text, in both themes. */
+  --on-accent: #111111;
+  --yellow: #ffd23f;
+  --cyan: #5ce1e6;
+  --pink: #ff8fb1;
+  --lime: #b6f25a;
+  --red: #ff6b5e;
+  --grey: #d9d4c7;
+
+  --bw: 3px;
+  --sh: 5px;
+
+  --font: 'Space Grotesk', system-ui, sans-serif;
+  --mono: 'Space Mono', ui-monospace, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --paper: #16151a;
+    --dots: #2a2830;
+    --surface: #222027;
+    --ink: #f6f0e3;
+    --muted: #c9c2b4;
+    --line: #f6f0e3;
+    --focus-bg: #2c2a22;
+    --disabled-bg: #34313a;
+  }
 }
 
 * {
@@ -8,4 +50,13 @@
 
 body {
   margin: 0;
+  min-height: 100vh;
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--ink);
+  background-color: var(--paper);
+  background-image: radial-gradient(var(--dots) 1.2px, transparent 1.2px);
+  background-size: 22px 22px;
+  -webkit-font-smoothing: antialiased;
 }
