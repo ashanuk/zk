@@ -21,5 +21,6 @@ export interface VerifyOutcome {
   valid: boolean
   results: PredicateResultOut[]
   status: 'Unknown' | 'Fresh' | 'Stale'
+  liveStatusChecked: boolean
   credentialId: string
 }

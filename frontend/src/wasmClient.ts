@@ -3,9 +3,9 @@
 // exported name here is a direct re-export of a `zk-wasm` binding; see
 // crates/zk-wasm/src/lib.rs for what each one actually does.
 import init, {
-  WasmAuthority,
   WasmCredential,
   WasmDeviceKey,
+  WasmIssuerParams,
   WasmNonceStore,
   generateProofPacket,
   verifyProofPacket,
@@ -22,9 +22,9 @@ export function initWasm(): Promise<void> {
 }
 
 export {
-  WasmAuthority,
   WasmCredential,
   WasmDeviceKey,
+  WasmIssuerParams,
   WasmNonceStore,
   generateProofPacket,
   verifyProofPacket,

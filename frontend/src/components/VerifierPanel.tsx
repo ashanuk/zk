@@ -1,37 +1,87 @@
 import { useState } from 'react'
 import { useDemo } from '../state/DemoContext'
 import { WasmNonceStore, verifyProofPacket } from '../wasmClient'
+import { createNonce, verifyPacket } from '../api'
 import type { VerifyOutcome } from '../types'
 
+// Online: nonce + verification on zk-server (FR-7b), which also refreshes
+// revocation status live from the Authority (FR-9).
+// Offline: everything on this device with cached Authority public params
+// and a local nonce store (FR-7a, NFR-3) — no network at all.
+type Mode = 'online' | 'offline'
+
 export function VerifierPanel() {
-  const { authority } = useDemo()
+  const { issuer } = useDemo()
+  const [mode, setMode] = useState<Mode>('online')
   const [nonceStore] = useState(() => new WasmNonceStore())
   const [nonce, setNonce] = useState('')
   const [packetInput, setPacketInput] = useState('')
   const [result, setResult] = useState<VerifyOutcome | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
-  function handleGenerateNonce() {
-    setNonce(nonceStore.generateNonce())
+  function handleModeChange(next: Mode) {
+    // A nonce is only valid at the Verifier that issued it.
+    setMode(next)
+    setNonce('')
     setResult(null)
     setError(null)
   }
 
-  function handleVerify() {
-    if (!authority) return
+  async function handleGenerateNonce() {
+    setResult(null)
+    setError(null)
     try {
-      const json = verifyProofPacket(authority, nonceStore, packetInput.trim())
-      setResult(JSON.parse(json) as VerifyOutcome)
+      setNonce(mode === 'online' ? await createNonce() : nonceStore.generateNonce())
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
+
+  async function handleVerify() {
+    if (!issuer) return
+    setBusy(true)
+    try {
+      const packet = packetInput.trim()
+      const outcome =
+        mode === 'online'
+          ? await verifyPacket(packet)
+          : (JSON.parse(verifyProofPacket(issuer, nonceStore, packet)) as VerifyOutcome)
+      setResult(outcome)
       setError(null)
     } catch (e) {
       setResult(null)
-      setError(String(e))
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
     }
   }
 
   return (
     <div className="panel">
       <h2>Verifier (relying party)</h2>
+
+      <section className="step">
+        <h3>Channel (FR-7)</h3>
+        <label className="checkbox-row">
+          <input
+            type="radio"
+            name="verifier-mode"
+            checked={mode === 'online'}
+            onChange={() => handleModeChange('online')}
+          />
+          Online — verify on the server, with a live revocation check (FR-7b, FR-9)
+        </label>
+        <label className="checkbox-row">
+          <input
+            type="radio"
+            name="verifier-mode"
+            checked={mode === 'offline'}
+            onChange={() => handleModeChange('offline')}
+          />
+          Offline — verify on this device, no network (FR-7a)
+        </label>
+      </section>
 
       <section className="step">
         <h3>1. Issue a session nonce (FR-3, FR-6)</h3>
@@ -55,8 +105,8 @@ export function VerifierPanel() {
             onChange={(e) => setPacketInput(e.target.value)}
           />
         </label>
-        <button disabled={!authority || !packetInput.trim()} onClick={handleVerify}>
-          Verify
+        <button disabled={!issuer || !packetInput.trim() || busy} onClick={handleVerify}>
+          {busy ? 'Verifying…' : 'Verify'}
         </button>
         <p className="hint">
           Verifying the same packet twice demonstrates replay rejection (FR-6) — the second attempt
@@ -92,10 +142,18 @@ export function VerifierPanel() {
             </tbody>
           </table>
           <p className="hint">
-            Dynamic status: {result.status} — no raw attribute value was ever received (FR-8).
+            Dynamic status: {result.status}{' '}
+            {result.liveStatusChecked
+              ? '(checked live with the Authority)'
+              : '(from the Prover’s last sync)'}{' '}
+            — no raw attribute value was ever received (FR-8).
           </p>
         </section>
       )}
     </div>
   )
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
 }

@@ -775,9 +775,13 @@ fn derive_generators(dst: &'static [u8]) -> Result<impl Fn(usize) -> G1Affine, Z
         WBMap<Config>,
     >::new(dst)
     .map_err(|_| ZkError::CryptoError("generator derivation failed".into()))?;
+    // Hash the index as a fixed-width u64: `usize::to_le_bytes` is 4 bytes on
+    // 32-bit targets (wasm32, armv7) and 8 on 64-bit ones, which would give a
+    // 32-bit Prover different generators than a 64-bit Verifier. The u64
+    // encoding is byte-identical to what 64-bit targets already produced.
     Ok(move |index: usize| {
         hasher
-            .hash(&index.to_le_bytes())
+            .hash(&(index as u64).to_le_bytes())
             .expect("fixed generator hash")
     })
 }
@@ -789,8 +793,9 @@ fn derive_point(dst: &'static [u8], index: usize) -> Result<G1Affine, ZkError> {
         WBMap<Config>,
     >::new(dst)
     .map_err(|_| ZkError::CryptoError("generator derivation failed".into()))?;
+    // Fixed-width u64 for cross-platform generators — see `derive_generators`.
     hasher
-        .hash(&index.to_le_bytes())
+        .hash(&(index as u64).to_le_bytes())
         .map_err(|_| ZkError::CryptoError("generator derivation failed".into()))
 }
 

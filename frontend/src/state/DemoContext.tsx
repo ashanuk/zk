@@ -1,38 +1,48 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { initWasm, WasmAuthority } from '../wasmClient'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { initWasm, WasmIssuerParams } from '../wasmClient'
+import { fetchPublicParams } from '../api'
 
 interface DemoState {
-  authority: WasmAuthority | null
+  issuer: WasmIssuerParams | null
   error: string | null
+  retry: () => void
 }
 
-const DemoContext = createContext<DemoState>({ authority: null, error: null })
+const DemoContext = createContext<DemoState>({ issuer: null, error: null, retry: () => {} })
 
-// One in-browser demo Authority for the whole session (FR-1 issuance runs
-// client-side here — see crates/zk-wasm module docs for why there's no
-// separate Authority UI). Its public keys are not secret, so both the
-// Prover and Verifier panels read the same instance directly instead of
-// simulating an out-of-band trust distribution step.
+// Loads the wasm engine, then fetches the Authority's public params from
+// zk-server once. Both the Prover (to build proofs) and the offline Verifier
+// (FR-7a) only ever need these public values — the signing keys stay on the
+// server, and a real deployment would ship them pinned in the app instead of
+// fetching them on first launch.
 export function DemoProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<DemoState>({ authority: null, error: null })
+  const [issuer, setIssuer] = useState<WasmIssuerParams | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
-    initWasm()
-      .then(() => {
+    Promise.all([initWasm(), fetchPublicParams()])
+      .then(([, json]) => {
         if (cancelled) return
-        setState({ authority: new WasmAuthority(), error: null })
+        setIssuer(WasmIssuerParams.fromJson(json))
+        setError(null)
       })
       .catch((e: unknown) => {
         if (cancelled) return
-        setState({ authority: null, error: String(e) })
+        setError(e instanceof Error ? e.message : String(e))
       })
     return () => {
       cancelled = true
     }
+  }, [attempt])
+
+  const retry = useCallback(() => {
+    setError(null)
+    setAttempt((n) => n + 1)
   }, [])
 
-  return <DemoContext.Provider value={state}>{children}</DemoContext.Provider>
+  return <DemoContext.Provider value={{ issuer, error, retry }}>{children}</DemoContext.Provider>
 }
 
 export function useDemo(): DemoState {

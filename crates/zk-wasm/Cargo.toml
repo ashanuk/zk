@@ -20,6 +20,7 @@ serde_json = { workspace = true }
 cbor4ii = { workspace = true }
 chrono = { workspace = true, features = ["wasmbind"] }
 rand = { workspace = true }
+ark-serialize = { workspace = true }
 
 # Plain encoding helpers for the JS boundary (nonce hex, proof-packet base64).
 # Not part of the crypto stack, so not subject to the exact-pin policy above.

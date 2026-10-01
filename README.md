@@ -64,3 +64,45 @@ All configs point to the same source-of-truth documents in `docs/`.
 - **Replay-resistant**: Fresh nonce in every proof session
 
 > **⚠️ Prototype**: The cryptographic core uses custom proof constructions built on `arkworks-rs` primitives. The math is sound and passes comprehensive tests, but has not been independently audited for production use.
+---
+
+## Running the Full System
+
+| Component | Where it runs | Code |
+|-----------|---------------|------|
+| **Authority**: issuance (FR-1), status sync (FR-1b), revocation (FR-9) | `zk-server` (HTTP) | `crates/zk-server` |
+| **Verifier**: online nonces and verification (FR-7b) | `zk-server` (HTTP) | `crates/zk-server` |
+| **Prover**: proof generation (FR-2–FR-4, NFR-2) and offline Verifier (FR-7a) | On device, via WebAssembly | `crates/zk-wasm` + `frontend/` |
+
+Prerequisites: Rust 1.98.1, [`wasm-pack`](https://rustwasm.github.io/wasm-pack/), Node.js.
+
+**Development** (two terminals):
+
+```bash
+cargo run -p zk-server                  # http://127.0.0.1:8080
+cd frontend && npm install && npm run dev   # http://localhost:5173, proxies /api to the server
+```
+
+**Single process** (the server also serves the built frontend):
+
+```bash
+(cd frontend && npm run build)
+ZK_STATIC_DIR=frontend/dist cargo run -p zk-server --release   # open http://127.0.0.1:8080
+```
+
+**Android / iOS (Capacitor):** start the server reachable on the LAN (`ZK_SERVER_ADDR=0.0.0.0:8080`) and build the app with `VITE_API_URL=http://<your-ip>:8080` (see `frontend/.env.example`).
+
+Demo flow: Prover tab → generate device key → request credential → (optional) sync status → Verifier tab → generate nonce → paste it into the Prover tab → generate proof → paste the packet into the Verifier tab → verify. The Authority tab revokes a credential so you can watch online verification reject it.
+
+API (`crates/zk-server/src/routes.rs`):
+
+| Method & path | Purpose |
+|---------------|---------|
+| `GET /api/authority/public-params` | Authority public keys and schema (JSON) |
+| `POST /api/authority/credentials` | Enrol: attributes + device public key → base64-CBOR credential |
+| `GET /api/authority/credentials/{id}/status` | Freshly signed status object |
+| `POST /api/authority/credentials/{id}/revoke` | Revoke (demo: unauthenticated) |
+| `POST /api/verifier/nonces` | Fresh single-use nonce |
+| `POST /api/verifier/verify` | `{ packet }` → predicate results only |
+
+> Demo limits: Authority keys are regenerated on every server start, so any credentials issued before a restart become invalid. There is no auth on revoke, and TLS (SRS 4.8) is expected from a reverse proxy.

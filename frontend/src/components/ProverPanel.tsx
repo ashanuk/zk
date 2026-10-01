@@ -1,15 +1,21 @@
 import { useState } from 'react'
 import { useDemo } from '../state/DemoContext'
 import { WasmCredential, WasmDeviceKey, generateProofPacket } from '../wasmClient'
+import { issueCredential, syncStatus, type StatusResponse } from '../api'
 import type { PredicateInput } from '../types'
 
 export function ProverPanel() {
-  const { authority } = useDemo()
+  const { issuer } = useDemo()
 
   const [deviceKey, setDeviceKey] = useState<WasmDeviceKey | null>(null)
   const [credential, setCredential] = useState<WasmCredential | null>(null)
   const [credentialId, setCredentialId] = useState('')
   const [expiresAt, setExpiresAt] = useState('')
+  const [issuing, setIssuing] = useState(false)
+  // FR-1b: last signed status object synced from the Authority, cached here
+  // and attached to every proof until the next sync.
+  const [status, setStatus] = useState<StatusResponse | null>(null)
+  const [syncing, setSyncing] = useState(false)
 
   const [holderId, setHolderId] = useState('HOLDER-001')
   const [dob, setDob] = useState('1998-05-15')
@@ -34,33 +40,51 @@ export function ProverPanel() {
     setCredential(null)
     setCredentialId('')
     setExpiresAt('')
+    setStatus(null)
     setProofPacket('')
     setError(null)
   }
 
-  function handleIssueCredential() {
-    if (!authority || !deviceKey) return
+  async function handleIssueCredential() {
+    if (!deviceKey) return
+    setIssuing(true)
     try {
-      const cred = authority.issueCredential(
+      const res = await issueCredential({
         holderId,
         dob,
         name,
         citizenship,
-        BigInt(income || '0'),
-        Number(validityYears || '1'),
-        deviceKey,
-      )
-      setCredential(cred)
-      setCredentialId(holderId)
-      setExpiresAt(cred.expiresAt())
+        income: Number(income || '0'),
+        validityYears: Number(validityYears || '1'),
+        devicePublicKey: deviceKey.publicKeyHex(),
+      })
+      setCredential(WasmCredential.fromBase64(res.credential))
+      setCredentialId(res.credentialId)
+      setExpiresAt(res.expiresAt)
+      setStatus(null)
       setError(null)
     } catch (e) {
-      setError(String(e))
+      setError(errorText(e))
+    } finally {
+      setIssuing(false)
+    }
+  }
+
+  async function handleSyncStatus() {
+    if (!credentialId) return
+    setSyncing(true)
+    try {
+      setStatus(await syncStatus(credentialId))
+      setError(null)
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setSyncing(false)
     }
   }
 
   function handleGenerateProof() {
-    if (!authority || !credential || !deviceKey) return
+    if (!issuer || !credential || !deviceKey) return
     const predicates: PredicateInput[] = []
     if (ageEnabled) {
       predicates.push({ field: 'dob', op: 'AgeAtLeast', threshold: Number(ageThreshold) })
@@ -79,17 +103,18 @@ export function ProverPanel() {
 
     try {
       const packet = generateProofPacket(
-        authority,
+        issuer,
         credential,
         deviceKey,
         nonceHex.trim(),
         JSON.stringify(predicates),
+        status?.status ?? null,
       )
       setProofPacket(packet)
       setError(null)
     } catch (e) {
       setProofPacket('')
-      setError(String(e))
+      setError(errorText(e))
     }
   }
 
@@ -109,8 +134,11 @@ export function ProverPanel() {
       </section>
 
       <section className="step">
-        <h3>2. Get a credential issued (FR-1)</h3>
-        <p className="hint">No separate Authority app in this demo — issuance runs here to seed the flow.</p>
+        <h3>2. Enrol with the Authority (FR-1)</h3>
+        <p className="hint">
+          Sends these attributes and the device <em>public</em> key to the Authority server, which
+          signs and returns the credential. The device private key never leaves this tab.
+        </p>
         <div className="grid">
           <label>
             Holder ID
@@ -137,8 +165,8 @@ export function ProverPanel() {
             <input type="number" value={validityYears} onChange={(e) => setValidityYears(e.target.value)} />
           </label>
         </div>
-        <button disabled={!deviceKey || !authority} onClick={handleIssueCredential}>
-          Issue credential
+        <button disabled={!deviceKey || issuing} onClick={handleIssueCredential}>
+          {issuing ? 'Requesting…' : 'Request credential'}
         </button>
         {credential && (
           <p className="status-ok">
@@ -148,7 +176,25 @@ export function ProverPanel() {
       </section>
 
       <section className="step">
-        <h3>3. Choose predicates &amp; generate a proof (FR-2, FR-3, FR-4)</h3>
+        <h3>3. Sync dynamic status (FR-1b, FR-9)</h3>
+        <p className="hint">
+          Fetches a freshly signed status object from the Authority and caches it here. It is
+          attached to every proof, so offline Verifiers can see it was not revoked as of the last
+          sync. Skipping this is fine — the Verifier then sees status “Unknown”.
+        </p>
+        <button disabled={!credential || syncing} onClick={handleSyncStatus}>
+          {syncing ? 'Syncing…' : 'Sync status'}
+        </button>
+        {status && (
+          <p className={status.isRevoked ? 'status-error' : 'status-ok'}>
+            {status.isRevoked ? 'Revoked' : 'Not revoked'} as of{' '}
+            {new Date(status.issuedAt).toLocaleString()}.
+          </p>
+        )}
+      </section>
+
+      <section className="step">
+        <h3>4. Choose predicates &amp; generate a proof (FR-2, FR-3, FR-4)</h3>
         <label className="checkbox-row">
           <input type="checkbox" checked={ageEnabled} onChange={(e) => setAgeEnabled(e.target.checked)} />
           Prove age at least
@@ -216,4 +262,8 @@ export function ProverPanel() {
       {error && <p className="status-error">{error}</p>}
     </div>
   )
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
 }

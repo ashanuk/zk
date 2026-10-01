@@ -1,0 +1,33 @@
+[package]
+name = "zk-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+zk-core = { path = "../zk-core" }
+zk-authority = { path = "../zk-authority" }
+zk-prover = { path = "../zk-prover" }
+zk-verifier = { path = "../zk-verifier" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+cbor4ii = { workspace = true }
+chrono = { workspace = true }
+rand = { workspace = true }
+ark-bls12-381 = { workspace = true }
+ark-serialize = { workspace = true }
+anyhow = { workspace = true }
+
+# HTTP layer. Not part of the crypto stack, so not subject to the exact-pin
+# policy in the workspace Cargo.toml.
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
+
+# Plain encoding helpers for the wire format (same as zk-wasm).
+base64 = "0.22"
+hex = "0.4"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
