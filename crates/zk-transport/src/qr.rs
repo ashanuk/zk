@@ -55,6 +55,43 @@ impl QrTransport {
     /// showing binary garbage. Only our application can decode the Base45 text
     /// back into a structured `QrFrame`.
     pub fn encode(data: &[u8]) -> Result<Vec<Vec<u8>>, QrError> {
+        Self::encode_texts(data)?
+            .iter()
+            .map(|text| {
+                let code = Self::qr_code(text)?;
+                let image = code.render::<image::Luma<u8>>().build();
+                let mut png_bytes = Vec::new();
+                image
+                    .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+                    .map_err(|e| QrError::Encode(e.to_string()))?;
+                Ok(png_bytes)
+            })
+            .collect()
+    }
+
+    /// Encode raw bytes into one SVG document per QR frame — the same frames
+    /// as `encode`, for displays that render vector graphics (the browser
+    /// demo's animated QR, FR-7a).
+    pub fn encode_svg(data: &[u8]) -> Result<Vec<String>, QrError> {
+        Self::encode_texts(data)?
+            .iter()
+            .map(|text| {
+                Ok(Self::qr_code(text)?
+                    .render::<qrcode::render::svg::Color>()
+                    .min_dimensions(256, 256)
+                    .build())
+            })
+            .collect()
+    }
+
+    fn qr_code(text: &str) -> Result<QrCode, QrError> {
+        QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)
+            .map_err(|e| QrError::Encode(e.to_string()))
+    }
+
+    /// Encode raw bytes into the Base45 text content of each QR frame
+    /// (header + chunk), before any image rendering.
+    pub fn encode_texts(data: &[u8]) -> Result<Vec<String>, QrError> {
         if data.is_empty() {
             return Err(QrError::EmptyFrames);
         }
@@ -89,17 +126,7 @@ impl QrTransport {
                 // Base45-encode the raw frame bytes into alphanumeric text.
                 // This ensures standard QR scanners display clean text (not binary
                 // garbage), while fitting QR's native Alphanumeric mode efficiently.
-                let b45_text = base45::encode(&frame);
-
-                let code =
-                    QrCode::with_error_correction_level(b45_text.as_bytes(), qrcode::EcLevel::M)
-                        .map_err(|e| QrError::Encode(e.to_string()))?;
-                let image = code.render::<image::Luma<u8>>().build();
-                let mut png_bytes = Vec::new();
-                image
-                    .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
-                    .map_err(|e| QrError::Encode(e.to_string()))?;
-                Ok(png_bytes)
+                Ok(base45::encode(&frame))
             })
             .collect()
     }
@@ -119,8 +146,18 @@ impl QrTransport {
         // Load the PNG image and convert to grayscale
         let img = image::load_from_memory_with_format(image_bytes, ImageFormat::Png)
             .map_err(|e| QrError::Decode(format!("failed to load PNG: {}", e)))?;
-        let gray = img.to_luma8();
+        Self::decode_gray(img.to_luma8())
+    }
 
+    /// Decode a QR frame from raw 8-bit grayscale pixels (row-major,
+    /// `width * height` bytes) — e.g. a downscaled camera frame (FR-7a).
+    pub fn decode_frame_luma(width: u32, height: u32, pixels: Vec<u8>) -> Result<QrFrame, QrError> {
+        let gray = image::GrayImage::from_raw(width, height, pixels)
+            .ok_or_else(|| QrError::Decode("pixel buffer does not match dimensions".into()))?;
+        Self::decode_gray(gray)
+    }
+
+    fn decode_gray(gray: image::GrayImage) -> Result<QrFrame, QrError> {
         // Detect and decode the QR code
         let mut prepared = PreparedImage::prepare(gray);
         let grids = prepared.detect_grids();
@@ -130,9 +167,14 @@ impl QrTransport {
         let (_meta, content) = grid
             .decode()
             .map_err(|e| QrError::Decode(format!("QR decode failed: {}", e)))?;
+        Self::decode_text(&content)
+    }
 
+    /// Parse the Base45 text content of one QR frame into a `QrFrame`,
+    /// checking its CRC. Inverse of `encode_texts`.
+    pub fn decode_text(content: &str) -> Result<QrFrame, QrError> {
         // Base45-decode the text content back to raw frame bytes
-        let frame_bytes = base45::decode(&content)
+        let frame_bytes = base45::decode(content)
             .map_err(|e| QrError::Decode(format!("Base45 decode failed: {}", e)))?;
 
         // Parse the chunk header

@@ -12,8 +12,13 @@
 //! parameters (`WasmIssuerParams`), plus the credential and status objects
 //! the Authority hands the holder; it never holds a signing key.
 //!
+//! It also exposes the `zk-transport` QR frame protocol (FR-7a) so nonces
+//! and proof packets can move between devices by camera.
+//!
 //! Wire encodings match `zk-server`: public params as JSON, credentials,
 //! status objects and proof packets as base64 CBOR.
+
+use std::collections::BTreeMap;
 
 use rand::rngs::OsRng;
 use wasm_bindgen::prelude::*;
@@ -24,6 +29,7 @@ use zk_core::{Credential, Predicate, StatusObject};
 use zk_prover::{
     assemble_proof_packet_with_device, AssemblePacketInput, AssembledPacket, DeviceSecretKey,
 };
+use zk_transport::qr::{QrFrame, QrTransport};
 use zk_verifier::{verify_assembled_packet, NonceStore};
 
 fn js_err(e: impl std::fmt::Display) -> JsValue {
@@ -254,6 +260,88 @@ pub fn verify_proof_packet(
         credential_id: packet.credential_id.clone(),
     };
     serde_json::to_string(&out).map_err(js_err)
+}
+
+// ============================================================================
+// QR transport (FR-7a)
+// ============================================================================
+
+/// Render bytes (a nonce or a CBOR proof packet) as the `zk-transport` QR
+/// frame sequence, one SVG document per frame. A single frame is shown
+/// statically; several are cycled as an animated QR.
+#[wasm_bindgen(js_name = qrFramesSvg)]
+pub fn qr_frames_svg(data: &[u8]) -> Result<Vec<String>, JsValue> {
+    QrTransport::encode_svg(data).map_err(js_err)
+}
+
+/// Collects `zk-transport` QR frames from camera captures until a full set
+/// is in hand, then reassembles the payload. Frames can arrive in any order
+/// and repeat (the sender loops); a frame from a different payload (another
+/// frame count, or a different CRC at a known index) restarts collection.
+#[wasm_bindgen]
+pub struct WasmQrReceiver {
+    frames: BTreeMap<u8, QrFrame>,
+    total: u8,
+}
+
+#[wasm_bindgen]
+impl WasmQrReceiver {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WasmQrReceiver {
+        WasmQrReceiver {
+            frames: BTreeMap::new(),
+            total: 0,
+        }
+    }
+
+    /// Try to decode one RGBA camera frame (`ImageData.data`). Returns true
+    /// if it contained a valid QR frame. Frames without a QR code, or with a
+    /// corrupted one, are simply skipped.
+    #[wasm_bindgen(js_name = scanRgba)]
+    pub fn scan_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        // ITU-R BT.601 luma, integer approximation.
+        let luma: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|[r, g, b, _]| ((77 * *r as u32 + 150 * *g as u32 + 29 * *b as u32) >> 8) as u8)
+            .collect();
+        let Ok(frame) = QrTransport::decode_frame_luma(width, height, luma) else {
+            return false;
+        };
+        let foreign = frame.total_chunks != self.total
+            || self
+                .frames
+                .get(&frame.chunk_index)
+                .is_some_and(|f| f.crc32 != frame.crc32);
+        if foreign {
+            self.frames.clear();
+            self.total = frame.total_chunks;
+        }
+        self.frames.insert(frame.chunk_index, frame);
+        true
+    }
+
+    /// Frames collected so far.
+    pub fn received(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Frames in the set being collected (0 until the first frame is seen).
+    pub fn total(&self) -> usize {
+        self.total as usize
+    }
+
+    /// Reassemble the payload once every frame is in. Errors if incomplete.
+    pub fn payload(&self) -> Result<Vec<u8>, JsValue> {
+        QrTransport::reassemble(self.frames.values().cloned().collect()).map_err(js_err)
+    }
+}
+
+impl Default for WasmQrReceiver {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ============================================================================

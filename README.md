@@ -90,9 +90,18 @@ cd frontend && npm install && npm run dev   # http://localhost:5173, proxies /ap
 ZK_STATIC_DIR=frontend/dist cargo run -p zk-server --release   # open http://127.0.0.1:8080
 ```
 
+**Two devices with QR scanning (FR-7a):** browsers only allow camera access on `https://` or `localhost`, so serve the dev frontend over HTTPS on your LAN:
+
+```bash
+cargo run -p zk-server
+cd frontend && npm run dev:lan   # prints https://<your-ip>:5173 (self-signed cert: accept the warning)
+```
+
+Open that URL on both devices, using one as the Prover and one as the Verifier. The Verifier's nonce appears as a QR code for the Prover to scan. The proof packet appears as an animated QR (several frames in a loop) for the Verifier to scan. Copy/paste still works as a fallback.
+
 **Android / iOS (Capacitor):** start the server reachable on the LAN (`ZK_SERVER_ADDR=0.0.0.0:8080`) and build the app with `VITE_API_URL=http://<your-ip>:8080` (see `frontend/.env.example`).
 
-Demo flow: Prover tab → generate device key → request credential → (optional) sync status → Verifier tab → generate nonce → paste it into the Prover tab → generate proof → paste the packet into the Verifier tab → verify. The Authority tab revokes a credential so you can watch online verification reject it.
+Demo flow: Prover tab → generate device key → request credential → (optional) sync status → Verifier tab → generate nonce → scan its QR (or paste it) in the Prover tab → generate proof → scan the proof QR (or paste the packet) in the Verifier tab → verify. The Authority tab revokes a credential so you can watch online verification reject it.
 
 API (`crates/zk-server/src/routes.rs`):
 

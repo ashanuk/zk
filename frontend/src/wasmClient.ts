@@ -7,7 +7,9 @@ import init, {
   WasmDeviceKey,
   WasmIssuerParams,
   WasmNonceStore,
+  WasmQrReceiver,
   generateProofPacket,
+  qrFramesSvg,
   verifyProofPacket,
 } from './wasm/zk_wasm'
 
@@ -26,6 +28,8 @@ export {
   WasmDeviceKey,
   WasmIssuerParams,
   WasmNonceStore,
+  WasmQrReceiver,
   generateProofPacket,
+  qrFramesSvg,
   verifyProofPacket,
 }

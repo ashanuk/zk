@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useDemo } from '../state/DemoContext'
 import { WasmNonceStore, verifyProofPacket } from '../wasmClient'
 import { createNonce, verifyPacket } from '../api'
 import type { VerifyOutcome } from '../types'
+import { bytesToBase64, hexToBytes } from '../bytes'
+import { QrDisplay } from './QrDisplay'
+import { QrScanner } from './QrScanner'
 
 // Online: nonce + verification on zk-server (FR-7b), which also refreshes
 // revocation status live from the Authority (FR-9).
@@ -19,6 +22,8 @@ export function VerifierPanel() {
   const [result, setResult] = useState<VerifyOutcome | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const nonceBytes = useMemo(() => (nonce ? hexToBytes(nonce) : null), [nonce])
 
   function handleModeChange(next: Mode) {
     // A nonce is only valid at the Verifier that issued it.
@@ -38,11 +43,17 @@ export function VerifierPanel() {
     }
   }
 
-  async function handleVerify() {
+  function handleScanned(bytes: Uint8Array) {
+    setScanning(false)
+    const packet = bytesToBase64(bytes)
+    setPacketInput(packet)
+    void handleVerify(packet)
+  }
+
+  async function handleVerify(packet = packetInput.trim()) {
     if (!issuer) return
     setBusy(true)
     try {
-      const packet = packetInput.trim()
       const outcome =
         mode === 'online'
           ? await verifyPacket(packet)
@@ -86,9 +97,10 @@ export function VerifierPanel() {
       <section className="step">
         <h3>1. Issue a session nonce (FR-3, FR-6)</h3>
         <button onClick={handleGenerateNonce}>Generate nonce</button>
-        {nonce && (
+        {nonce && nonceBytes && (
           <div>
-            <p className="hint">Copy this to the Prover tab.</p>
+            <p className="hint">Let the Prover scan this QR code, or copy the text into the Prover tab.</p>
+            <QrDisplay data={nonceBytes} label="Session nonce" />
             <textarea readOnly rows={2} value={nonce} onFocus={(e) => e.target.select()} />
           </div>
         )}
@@ -96,8 +108,13 @@ export function VerifierPanel() {
 
       <section className="step">
         <h3>2. Verify the proof packet (FR-5, FR-8)</h3>
+        {scanning ? (
+          <QrScanner onResult={handleScanned} onCancel={() => setScanning(false)} />
+        ) : (
+          <button onClick={() => setScanning(true)}>Scan proof QR</button>
+        )}
         <label>
-          Proof packet from Prover
+          …or paste the proof packet from the Prover
           <textarea
             rows={6}
             placeholder="paste the proof packet from the Prover tab"
@@ -105,7 +122,7 @@ export function VerifierPanel() {
             onChange={(e) => setPacketInput(e.target.value)}
           />
         </label>
-        <button disabled={!issuer || !packetInput.trim() || busy} onClick={handleVerify}>
+        <button disabled={!issuer || !packetInput.trim() || busy} onClick={() => handleVerify()}>
           {busy ? 'Verifying…' : 'Verify'}
         </button>
         <p className="hint">

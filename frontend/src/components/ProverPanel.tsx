@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useDemo } from '../state/DemoContext'
 import { WasmCredential, WasmDeviceKey, generateProofPacket } from '../wasmClient'
 import { issueCredential, syncStatus, type StatusResponse } from '../api'
 import type { PredicateInput } from '../types'
+import { base64ToBytes, bytesToHex } from '../bytes'
+import { QrDisplay } from './QrDisplay'
+import { QrScanner } from './QrScanner'
 
 export function ProverPanel() {
   const { issuer } = useDemo()
@@ -33,6 +36,8 @@ export function ProverPanel() {
 
   const [nonceHex, setNonceHex] = useState('')
   const [proofPacket, setProofPacket] = useState('')
+  const [scanningNonce, setScanningNonce] = useState(false)
+  const packetBytes = useMemo(() => (proofPacket ? base64ToBytes(proofPacket) : null), [proofPacket])
   const [error, setError] = useState<string | null>(null)
 
   function handleGenerateDeviceKey() {
@@ -236,10 +241,21 @@ export function ProverPanel() {
           />
         </label>
 
+        {scanningNonce ? (
+          <QrScanner
+            onResult={(bytes) => {
+              setScanningNonce(false)
+              setNonceHex(bytesToHex(bytes))
+            }}
+            onCancel={() => setScanningNonce(false)}
+          />
+        ) : (
+          <button onClick={() => setScanningNonce(true)}>Scan Verifier’s nonce QR</button>
+        )}
         <label>
           Nonce from Verifier
           <input
-            placeholder="paste the nonce from the Verifier tab"
+            placeholder="scan it above, or paste the nonce from the Verifier tab"
             value={nonceHex}
             onChange={(e) => setNonceHex(e.target.value)}
           />
@@ -248,12 +264,13 @@ export function ProverPanel() {
           Generate proof packet
         </button>
 
-        {proofPacket && (
+        {proofPacket && packetBytes && (
           <div>
             <p className="hint">
-              Copy this to the Verifier tab. It carries zero raw attribute values (FR-8) — only
-              commitments and proofs.
+              Show this to the Verifier’s camera (or copy the text into the Verifier tab). It
+              carries zero raw attribute values (FR-8) — only commitments and proofs.
             </p>
+            <QrDisplay data={packetBytes} label="Proof packet" />
             <textarea readOnly rows={6} value={proofPacket} onFocus={(e) => e.target.select()} />
           </div>
         )}
