@@ -92,6 +92,21 @@ pub enum ZkError {
     PredicateUnsatisfiable,
 
     // -----------------------------------------------------------------
+    // Input validation errors
+    // -----------------------------------------------------------------
+    /// A caller passed an invalid or contradictory input to a public API.
+    ///
+    /// Examples: empty predicate field name, zero threshold for a numeric
+    /// predicate, unknown field name that doesn't appear in the schema,
+    /// empty `expected_text` for a `TextEquals` predicate.
+    ///
+    /// The `reason` field is for internal logging and developer feedback only.
+    /// It is safe to surface to the Prover — these are caller errors, not
+    /// cryptographic failures.
+    #[error("invalid input: {reason}")]
+    InvalidInput { reason: &'static str },
+
+    // -----------------------------------------------------------------
     // Serialization errors
     // -----------------------------------------------------------------
     /// CBOR serialization or deserialization of a proof packet failed.
