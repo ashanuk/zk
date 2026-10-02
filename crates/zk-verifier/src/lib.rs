@@ -15,7 +15,7 @@ pub mod status_verify;
 pub mod verify;
 
 pub use nonce::NonceStore;
-pub use packet_verify::verify_assembled_packet;
+pub use packet_verify::{verify_assembled_packet, verify_packet_consuming_nonce};
 pub use status_verify::{check_status, verify_status_signature};
 pub use verify::{
     verify_aggregated_range, verify_bbs_proof, verify_bbs_proof_with_device_commitment,
