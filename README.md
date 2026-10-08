@@ -85,10 +85,13 @@ Two terminals:
 cargo run -p zk-server
 
 # 2. Frontend: builds the wasm crypto core, serves http://localhost:5173
+source "$HOME/.cargo/env"  # ensure cargo and wasm-pack are in PATH
 cd frontend
 npm install
 npm run dev
 ```
+
+> **Note:** If `npm run dev` fails with `wasm-pack: not found`, run `source "$HOME/.cargo/env"` (or open a new terminal session) so your shell picks up Cargo binaries.
 
 Open http://localhost:5173. The dev server forwards `/api` requests to the backend.
 
