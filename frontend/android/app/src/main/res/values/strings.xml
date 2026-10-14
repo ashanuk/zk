@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ZK Identity Demo</string>
+    <string name="title_activity_main">ZK Identity Demo</string>
+    <string name="package_name">lk.aca.zkidentity.demo</string>
+    <string name="custom_url_scheme">lk.aca.zkidentity.demo</string>
+</resources>

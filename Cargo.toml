@@ -5,6 +5,8 @@ members = [
     "crates/zk-prover",
     "crates/zk-verifier",
     "crates/zk-transport",
+    "crates/zk-wasm",
+    "crates/zk-server",
 ]
 resolver = "2"
 

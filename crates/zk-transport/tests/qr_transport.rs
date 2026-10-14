@@ -176,3 +176,32 @@ fn decode_frame_detects_crc_mismatch_immediately() {
         "corrupted CRC must be rejected immediately at frame decode time"
     );
 }
+
+#[test]
+fn text_frames_round_trip_and_match_png_frames() {
+    let data: Vec<u8> = (0..1500u32).map(|i| (i % 251) as u8).collect();
+    let texts = QrTransport::encode_texts(&data).expect("encode_texts must succeed");
+    assert_eq!(texts.len(), QrTransport::encode(&data).unwrap().len());
+    assert_eq!(texts.len(), QrTransport::encode_svg(&data).unwrap().len());
+
+    // Frames may arrive in any order from a camera.
+    let frames = texts
+        .iter()
+        .rev()
+        .map(|t| QrTransport::decode_text(t).expect("decode_text must succeed"))
+        .collect();
+    assert_eq!(QrTransport::reassemble(frames).unwrap(), data);
+}
+
+#[test]
+fn luma_frame_decodes_like_a_camera_capture() {
+    let data = b"nonce-sized payload: 32 bytes...".to_vec();
+    let png = &QrTransport::encode(&data).unwrap()[0];
+    let gray = image::load_from_memory(png).unwrap().to_luma8();
+    let (w, h) = gray.dimensions();
+
+    let frame = QrTransport::decode_frame_luma(w, h, gray.into_raw()).expect("luma decode");
+    assert_eq!(QrTransport::reassemble(vec![frame]).unwrap(), data);
+
+    assert!(QrTransport::decode_frame_luma(10, 10, vec![0; 5]).is_err());
+}

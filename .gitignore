@@ -33,6 +33,9 @@ debug/
 
 # Node
 node_modules/
+
+# Generated wasm-pack output (rebuilt via `npm run build:wasm`)
+frontend/src/wasm/
 *.pdf
 codebase_gap_analysis.md
 *issues.md
